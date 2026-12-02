@@ -1,7 +1,6 @@
 <%- include("_header", { title: market.name, active: market.key }) %>
 <div class="card">
   <h2><%= market.flag %> <%= market.name %></h2>
-  <p>ยังไม่ได้เริ่มพอร์ตนี้ รันคำสั่งนี้ก่อน:</p>
-  <pre>python paper_trader.py init<%= market.key === 'us' ? ' --market us' : '' %></pre>
+  <p>ยังไม่ได้เริ่มพอร์ตนี้ ระบบจะสร้างพอร์ตให้เองเมื่อ cron รันครั้งแรก (paper_trader.py run --auto-init)</p>
 </div>
 </main></body></html>

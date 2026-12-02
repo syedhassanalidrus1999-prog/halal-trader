@@ -1,0 +1,4 @@
+# Manual Shariah exclusions: businesses that Yahoo's industry labels do not reveal.
+# One symbol per line, then "# reason". These always FAIL the business screen.
+# Add a stock here after checking its annual report or Musaffa/Zoya. Have a scholar review this list.
+HRL   # Hormel Foods: pork is a core product line (SPAM, bacon, ham)

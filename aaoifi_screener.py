@@ -62,6 +62,27 @@ SAFE_PHRASES = ["non-alcoholic", "non alcoholic", "nonalcoholic"]
 REVIEW_KEYWORDS = ["entertainment", "hotels", "resorts", "restaurants", "lodging", "media", "reit"]
 
 
+def load_exclusions(path: Optional[str] = None) -> dict[str, str]:
+    """Human-maintained list of prohibited businesses that industry labels miss.
+    File format: one symbol per line, optional '# reason'. Lines starting with # are comments."""
+    import os
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "exclusions.txt")
+    out: dict[str, str] = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            sym, _, reason = line.partition("#")
+            out[sym.strip().upper()] = reason.strip() or "manual exclusion"
+    return out
+
+
+EXCLUSIONS = load_exclusions()
+
+
 # --------------------------------------------------------------------------- models
 class Status(str, Enum):
     COMPLIANT = "COMPLIANT"
@@ -110,6 +131,8 @@ class ScreenResult:
 
 # --------------------------------------------------------------------------- screening
 def business_screen(snap: FinancialSnapshot) -> tuple[str, str]:
+    if snap.symbol.upper() in EXCLUSIONS:
+        return "FAIL", f"manual exclusion: {EXCLUSIONS[snap.symbol.upper()]}"
     if snap.manual_business_override in ("PASS", "FAIL"):
         return snap.manual_business_override, "manual reviewer override"
     text = f"{snap.sector} | {snap.industry}".lower()

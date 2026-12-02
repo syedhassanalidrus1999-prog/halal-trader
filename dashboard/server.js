@@ -139,9 +139,13 @@ async function detail(m) {
 // ---------------------------------------------------------------- formatting helpers for views
 const fmt = {
   money: (v, d = 2) => (v == null ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })),
-  pct: (v, d = 2) => (v == null ? "–" : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(d)}%`),
+  pct: (v, d = 2) => {
+    if (v == null) return "–";
+    const x = Math.abs(v * 100) < 0.5 * 10 ** -d ? 0 : v * 100;   // no "+0.00%" / "-0.00%"
+    return `${x > 0 ? "+" : ""}${x.toFixed(d)}%`;
+  },
   ratio: (v) => (v == null ? "–" : `${(v * 100).toFixed(1)}%`),
-  cls: (v) => (v > 0 ? "pos" : v < 0 ? "neg" : ""),
+  cls: (v) => (v > 0.00005 ? "pos" : v < -0.00005 ? "neg" : ""),
 };
 
 // ---------------------------------------------------------------- routes

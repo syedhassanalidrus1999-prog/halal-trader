@@ -80,3 +80,11 @@ def test_sample_csv_expected_statuses():
         "DEMO4": Status.NOT_COMPLIANT, "DEMO5": Status.NOT_COMPLIANT, "DEMO6": Status.COMPLIANT,
         "DEMO7": Status.NEEDS_REVIEW, "DEMO8": Status.NEEDS_REVIEW, "DEMO9": Status.COMPLIANT,
     }
+
+
+def test_manual_exclusion_list_fails_business_screen():
+    from aaoifi_screener import EXCLUSIONS
+    assert "HRL" in EXCLUSIONS
+    r = screen(snap(symbol="HRL", sector="Consumer Defensive", industry="Packaged Foods"))
+    assert r.status == Status.NOT_COMPLIANT
+    assert r.business_screen == "FAIL" and "pork" in r.business_reason.lower()

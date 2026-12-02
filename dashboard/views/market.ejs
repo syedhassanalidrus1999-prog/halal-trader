@@ -6,7 +6,7 @@
     <div class="kpi"><div class="label">มูลค่าพอร์ต</div><div class="value"><%= fmt.money(d.total) %></div></div>
     <div class="kpi"><div class="label">ผลตอบแทน</div><div class="value <%= fmt.cls(d.ret) %>"><%= fmt.pct(d.ret) %></div></div>
     <div class="kpi"><div class="label">Benchmark</div><div class="value <%= fmt.cls(d.benchRet) %>"><%= fmt.pct(d.benchRet) %></div></div>
-    <div class="kpi"><div class="label">ขาดทุนหนักสุด (เรา / bench)</div><div class="value"><span class="neg"><%= fmt.pct(d.maxdd, 1) %></span> / <span class="neg"><%= fmt.pct(d.benchMaxdd, 1) %></span></div></div>
+    <div class="kpi"><div class="label">ขาดทุนหนักสุด (เรา / bench)</div><div class="value"><span class="<%= fmt.cls(d.maxdd) %>"><%= fmt.pct(d.maxdd, 1) %></span> / <span class="<%= fmt.cls(d.benchMaxdd) %>"><%= fmt.pct(d.benchMaxdd, 1) %></span></div></div>
     <div class="kpi"><div class="label">เงินสด</div><div class="value"><%= fmt.money(d.cash) %></div></div>
     <div class="kpi"><div class="label">ชำระล้างค้างบริจาค</div><div class="value"><%= fmt.money(d.purification) %></div></div>
   </div>

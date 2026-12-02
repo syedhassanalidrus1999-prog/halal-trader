@@ -5,7 +5,7 @@
     <h2><%= s.flag %> <%= s.name %> <a class="sub" href="/m/<%= s.key %>">รายละเอียด →</a></h2>
     <div class="sub"><%= s.strategy %></div>
     <% if (s.empty) { %>
-      <p class="sub mt">ยังไม่ได้เริ่มพอร์ตนี้ — รัน <code>python paper_trader.py init<%= s.key === 'us' ? ' --market us' : '' %></code></p>
+      <p class="sub mt">ยังไม่ได้เริ่มพอร์ตนี้ — ระบบจะสร้างให้เองเมื่อ cron รันครั้งแรก</p>
     <% } else { %>
       <div class="kpis">
         <div class="kpi"><div class="label">มูลค่าพอร์ต (<%= s.currency %>)</div><div class="value"><%= fmt.money(s.total) %></div></div>
