@@ -290,12 +290,20 @@ def cmd_init(a) -> int:
 def cmd_run(a) -> int:
     prof, store = _open(a)
     if store.get("cash") is None:
-        print(f"Not initialised. Run: python paper_trader.py init{' --market us' if prof.name == 'us' else ''}")
-        return 1
+        if not a.auto_init:
+            print(f"Not initialised. Run: python paper_trader.py init{' --market us' if prof.name == 'us' else ''}")
+            return 1
+        # First cron run on a fresh database: create the portfolio with the market's default cash
+        for k, v in [("market", prof.name), ("initial_cash", prof.default_cash), ("cash", prof.default_cash),
+                     ("bench_cash", prof.default_cash), ("universe_file", prof.universe),
+                     ("start_date", date.today().isoformat())]:
+            store.set(k, v)
+        store.commit()
+        print(f"[{prof.name.upper()}] Auto-initialised paper portfolio: {prof.default_cash:,.0f} {prof.currency}")
     universe = read_symbol_file(store.get("universe_file"))
     print(f"[{prof.name.upper()}] Downloading prices for {len(universe)} symbols...")
     md = fetch_market(universe)
-    rep = daily_step(store, md, universe, force_rebalance=a.force_rebalance, profile=prof)
+    rep = daily_step(store, md, universe, screen_fn=screen_live, force_rebalance=a.force_rebalance, profile=prof)
     _print_step(rep, store, prof)
     return 0
 
@@ -392,6 +400,8 @@ def main(argv=None) -> int:
     pi.add_argument("--reset", action="store_true")
     pr = sub.add_parser("run", parents=[common])
     pr.add_argument("--force-rebalance", action="store_true")
+    pr.add_argument("--auto-init", action="store_true",
+                    help="create the portfolio (default cash) if it does not exist yet - for cron on Railway")
     sub.add_parser("status", parents=[common])
     sub.add_parser("report", parents=[common])
     a = p.parse_args(argv)

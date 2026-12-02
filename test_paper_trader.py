@@ -191,3 +191,19 @@ def test_cli_with_database_url_uses_one_db_two_schemas(tmp_path, monkeypatch):
     assert Store(PG_URL, schema="us").get("market") == "us"
     assert pt_main(["status", "--market", "us"]) == 0
     assert not (tmp_path / "paper.db").exists()
+
+
+def test_run_auto_init_creates_portfolio(tmp_path, monkeypatch):
+    import paper_trader as pt
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    (tmp_path / "universe_us.txt").write_text("\n".join(SYMS))
+    monkeypatch.setattr(pt, "fetch_market", lambda syms: make_market())
+    monkeypatch.setattr(pt, "screen_live", fake_screener())
+    assert pt_main(["run", "--market", "us"]) == 1                 # without flag: refuses
+    assert pt_main(["run", "--market", "us", "--auto-init"]) == 0  # with flag: creates + trades
+    s = Store("paper_us.db")
+    assert s.get("initial_cash") == 30_000 and s.get("market") == "us"
+    assert len(s.holdings("strategy")) == len(SYMS)
+    assert pt_main(["run", "--market", "us", "--auto-init"]) == 0  # second run: no re-init
+    assert s.get("initial_cash") == 30_000
