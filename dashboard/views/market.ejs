@@ -1,0 +1,82 @@
+<%- include("_header", { title: d.name, active: d.key }) %>
+<div class="card">
+  <h2><%= d.flag %> <%= d.name %></h2>
+  <div class="sub"><%= d.strategy %> · เริ่ม <%= d.meta.start_date %> ด้วย <%= fmt.money(d.init, 0) %> <%= d.currency %> · ข้อมูลล่าสุด <%= d.asof || "–" %></div>
+  <div class="kpis">
+    <div class="kpi"><div class="label">มูลค่าพอร์ต</div><div class="value"><%= fmt.money(d.total) %></div></div>
+    <div class="kpi"><div class="label">ผลตอบแทน</div><div class="value <%= fmt.cls(d.ret) %>"><%= fmt.pct(d.ret) %></div></div>
+    <div class="kpi"><div class="label">Benchmark</div><div class="value <%= fmt.cls(d.benchRet) %>"><%= fmt.pct(d.benchRet) %></div></div>
+    <div class="kpi"><div class="label">ขาดทุนหนักสุด (เรา / bench)</div><div class="value"><span class="neg"><%= fmt.pct(d.maxdd, 1) %></span> / <span class="neg"><%= fmt.pct(d.benchMaxdd, 1) %></span></div></div>
+    <div class="kpi"><div class="label">เงินสด</div><div class="value"><%= fmt.money(d.cash) %></div></div>
+    <div class="kpi"><div class="label">ชำระล้างค้างบริจาค</div><div class="value"><%= fmt.money(d.purification) %></div></div>
+  </div>
+  <%- include("_chart", { id: "c_main", points: d.chart }) %>
+</div>
+
+<div class="row2">
+  <div class="card">
+    <h3>หุ้นที่ถืออยู่ (<%= d.holdings.length %> ตัว)</h3>
+    <div class="scroll"><table>
+      <tr><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคาล่าสุด</th><th class="num">มูลค่า</th><th class="num">สัดส่วน</th></tr>
+      <% d.holdings.forEach(h => { %>
+        <tr><td><%= h.symbol %></td><td class="num"><%= fmt.money(h.qty, d.qtyDigits) %></td>
+            <td class="num"><%= fmt.money(h.price) %></td><td class="num"><%= fmt.money(h.value) %></td>
+            <td class="num"><%= fmt.ratio(h.weight) %></td></tr>
+      <% }) %>
+    </table></div>
+  </div>
+  <div class="card">
+    <h3>การซื้อขายล่าสุด</h3>
+    <div class="scroll"><table>
+      <tr><th>วันที่</th><th></th><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">ค่าธรรมเนียม</th></tr>
+      <% d.trades.forEach(t => { %>
+        <tr><td><%= t.date %></td><td><span class="pill <%= t.side %>"><%= t.side %></span></td><td><%= t.symbol %></td>
+            <td class="num"><%= fmt.money(t.qty, d.qtyDigits) %></td><td class="num"><%= fmt.money(t.price) %></td>
+            <td class="num"><%= fmt.money(t.fee) %></td></tr>
+      <% }) %>
+    </table></div>
+    <% if (d.rejected.length) { %>
+      <h3 class="mt">ถูกกฎเหล็กปฏิเสธ</h3>
+      <table><% d.rejected.forEach(r => { %><tr><td><%= r.date %></td><td><%= r.side %> <%= r.symbol %></td><td class="sub"><%= r.reasons %></td></tr><% }) %></table>
+    <% } %>
+  </div>
+</div>
+
+<div class="row2">
+  <div class="card">
+    <h3>ผลคัดกรอง AAOIFI ล่าสุด (<%= d.screening.date || "–" %>)</h3>
+    <p>
+      <span class="pill COMPLIANT">ผ่าน <%= d.screening.counts.COMPLIANT || 0 %></span>
+      <span class="pill NOT_COMPLIANT">ไม่ผ่าน <%= d.screening.counts.NOT_COMPLIANT || 0 %></span>
+      <span class="pill NEEDS_REVIEW">ต้องตรวจเพิ่ม <%= d.screening.counts.NEEDS_REVIEW || 0 %></span>
+    </p>
+    <details><summary>ดูรายตัว</summary>
+      <div class="scroll"><table>
+        <tr><th>หุ้น</th><th>ผล</th><th class="num">หนี้</th><th class="num">เงินสด</th><th class="num">รายได้ต้องห้าม</th><th>เหตุผล</th></tr>
+        <% d.screening.rows.forEach(r => { %>
+          <tr><td><%= r.symbol %></td><td><span class="pill <%= r.status %>"><%= r.status.replace('_', ' ') %></span></td>
+              <td class="num"><%= fmt.ratio(r.debt_ratio) %></td><td class="num"><%= fmt.ratio(r.cash_ratio) %></td>
+              <td class="num"><%= fmt.ratio(r.impermissible_ratio) %></td><td class="sub"><%= r.reasons %></td></tr>
+        <% }) %>
+      </table></div>
+    </details>
+  </div>
+  <div class="card">
+    <h3>ปันผลและเงินชำระล้าง</h3>
+    <% if (!d.dividends.length) { %><p class="sub">ยังไม่มีปันผล</p><% } else { %>
+    <div class="scroll"><table>
+      <tr><th>วันที่</th><th>หุ้น</th><th class="num">ปันผลสุทธิ</th><th class="num">อัตราชำระล้าง</th><th class="num">ต้องบริจาค</th></tr>
+      <% d.dividends.forEach(v => { %>
+        <tr><td><%= v.date %></td><td><%= v.symbol %></td><td class="num"><%= fmt.money(v.net_amount) %></td>
+            <td class="num"><%= fmt.ratio(v.purification_rate) %></td>
+            <td class="num"><%= v.purification_amount == null ? "ตรวจเอง" : fmt.money(v.purification_amount) %><%= v.donated ? " ✓" : "" %></td></tr>
+      <% }) %>
+    </table></div><% } %>
+    <h3 class="mt">การจัดพอร์ตรายเดือน</h3>
+    <table><tr><th>เดือน</th><th>วันที่</th><th class="num">จำนวนหุ้นเป้าหมาย</th></tr>
+      <% d.rebalances.forEach(r => { %><tr><td><%= r.month %></td><td><%= r.date %></td><td class="num"><%= r.targets %></td></tr><% }) %>
+    </table>
+  </div>
+</div>
+<div class="note">เงินปลอม ราคาจริง · ไม่ใช่คำแนะนำการลงทุน · ราคาล่าสุดมาจากการรันครั้งล่าสุดของ paper_trader</div>
+</main></body></html>

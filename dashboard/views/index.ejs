@@ -1,0 +1,26 @@
+<%- include("_header", { title: "ภาพรวม", active: "home" }) %>
+<div class="grid">
+<% items.forEach(s => { %>
+  <div class="card">
+    <h2><%= s.flag %> <%= s.name %> <a class="sub" href="/m/<%= s.key %>">รายละเอียด →</a></h2>
+    <div class="sub"><%= s.strategy %></div>
+    <% if (s.empty) { %>
+      <p class="sub mt">ยังไม่ได้เริ่มพอร์ตนี้ — รัน <code>python paper_trader.py init<%= s.key === 'us' ? ' --market us' : '' %></code></p>
+    <% } else { %>
+      <div class="kpis">
+        <div class="kpi"><div class="label">มูลค่าพอร์ต (<%= s.currency %>)</div><div class="value"><%= fmt.money(s.total) %></div></div>
+        <div class="kpi"><div class="label">ผลตอบแทน</div><div class="value <%= fmt.cls(s.ret) %>"><%= fmt.pct(s.ret) %></div></div>
+        <div class="kpi"><div class="label">Benchmark</div><div class="value <%= fmt.cls(s.benchRet) %>"><%= fmt.pct(s.benchRet) %></div></div>
+        <div class="kpi"><div class="label">ชนะ/แพ้ benchmark</div><div class="value <%= fmt.cls(s.ret - s.benchRet) %>"><%= fmt.pct(s.ret - s.benchRet) %></div></div>
+      </div>
+      <%- include("_chart", { id: "c_" + s.key, points: s.chart }) %>
+      <p class="sub">เริ่ม <%= s.meta.start_date %> · ข้อมูลล่าสุด <%= s.asof || "–" %> (<%= s.days %> วันทำการ) ·
+        ถือ <%= s.holdings %> ตัว · ซื้อขาย <%= s.trades %> ครั้ง · ถูกกฎเหล็กปฏิเสธ <%= s.rejected %> ·
+        เงินชำระล้างค้างบริจาค <strong><%= fmt.money(s.purification) %> <%= s.currency %></strong></p>
+    <% } %>
+  </div>
+<% }) %>
+</div>
+<div class="note">ข้อมูลนี้เป็นการเทรดด้วยเงินปลอมกับราคาจริง เพื่อทดสอบกลยุทธ์ ไม่ใช่คำแนะนำการลงทุน ·
+  ต้องดูต่อเนื่องอย่างน้อย 3–6 เดือนก่อนสรุปผล · ควรให้ผู้รู้ด้านชะรีอะฮ์รับรองเกณฑ์การคัดกรอง</div>
+</main></body></html>

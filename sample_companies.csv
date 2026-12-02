@@ -1,0 +1,10 @@
+symbol,name,sector,industry,as_of,market_cap,interest_bearing_debt,cash_and_interest_securities,total_revenue,impermissible_revenue,impermissible_is_partial,manual_business_override
+DEMO1,Demo Software Co (fictional),Technology,Software - Application,2026-09-30,50000000000,4000000000,6000000000,9000000000,90000000,false,
+DEMO2,Demo Heavy Debt Steel (fictional),Basic Materials,Steel,2026-09-30,10000000000,4500000000,800000000,12000000000,100000000,false,
+DEMO3,Demo Cash Pile Tech (fictional),Technology,Semiconductors,2026-09-30,20000000000,500000000,7000000000,5000000000,150000000,false,
+DEMO4,Demo Bank PCL (fictional),Financial Services,Banks - Regional,2026-09-30,30000000000,1000000000,2000000000,8000000000,6000000000,false,
+DEMO5,Demo Brewery (fictional),Consumer Defensive,Beverages - Brewers,2026-09-30,15000000000,1000000000,1000000000,7000000000,0,false,
+DEMO6,Demo Retail Near Limit (fictional),Consumer Cyclical,Specialty Retail,2026-09-30,8000000000,2200000000,500000000,10000000000,450000000,false,
+DEMO7,Demo Hotel Group (fictional),Consumer Cyclical,Lodging,2026-09-30,6000000000,900000000,400000000,3000000000,30000000,false,
+DEMO8,Demo Missing Data (fictional),Industrials,Machinery,2026-09-30,4000000000,,300000000,2000000000,10000000,false,
+DEMO9,Demo Hotel Reviewed (fictional),Consumer Cyclical,Lodging,2026-09-30,6000000000,900000000,400000000,3000000000,30000000,false,PASS

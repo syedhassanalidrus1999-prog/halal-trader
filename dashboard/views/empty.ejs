@@ -1,0 +1,7 @@
+<%- include("_header", { title: market.name, active: market.key }) %>
+<div class="card">
+  <h2><%= market.flag %> <%= market.name %></h2>
+  <p>ยังไม่ได้เริ่มพอร์ตนี้ รันคำสั่งนี้ก่อน:</p>
+  <pre>python paper_trader.py init<%= market.key === 'us' ? ' --market us' : '' %></pre>
+</div>
+</main></body></html>

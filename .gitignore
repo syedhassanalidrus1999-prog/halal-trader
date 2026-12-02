@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Local data & outputs (live in Postgres on Railway)
+*.db
+*.png
+*_log.txt
+*.csv
+!sample_companies.csv
+
+# Node
+dashboard/node_modules/
+
+# Secrets
+.env
