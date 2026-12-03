@@ -141,6 +141,27 @@ table.holdings td { padding-top: 9px; padding-bottom: 9px; }
 .status.COMPLIANT { background: var(--up-bg); color: var(--up); }
 .status.NOT_COMPLIANT { background: var(--down-bg); color: var(--down); }
 .status.NEEDS_REVIEW { background: #fdf3dc; color: #8a6109; }
+.status.FUND { background: #e8f1fb; color: #2a6cb0; }
+
+/* ---------- my real portfolio: goal + advice ---------- */
+.goal { padding: 16px 18px 18px; }
+.goal-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.goal-top b { font-size: 22px; font-weight: 600; }
+.goalbar { position: relative; height: 14px; border-radius: 99px; background: #edf0f3; overflow: hidden; }
+.goalbar > span { position: absolute; inset: 0 auto 0 0; background: var(--s-ours); border-radius: 99px; }
+.goal-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.goal-facts > div + div { border-left: 1px solid var(--line); padding-left: 14px; }
+.goal-facts .lbl { font-size: 11.5px; color: var(--faint); }
+.goal-facts .val { font-size: 16px; font-weight: 600; }
+.advice { list-style: none; margin: 0; padding: 0; }
+.advice li { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line-2); }
+.advice li:first-child { border-top: 0; }
+.advice .tag { font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 6px; text-align: center; }
+.tag.sell { background: var(--down-bg); color: var(--down); }
+.tag.buy { background: var(--up-bg); color: var(--up); }
+.tag.review, .tag.warn { background: #fdf3dc; color: #8a6109; }
+.tag.info { background: #eef0f3; color: #4b5260; }
+@media (max-width: 760px) { .goal-facts { grid-template-columns: 1fr; } .goal-facts > div + div { border-left: 0; padding-left: 0; } }
 details summary { cursor: pointer; color: var(--s-ours); margin: 6px 0 10px; }
 .note { margin-top: 26px; font-size: 12.5px; color: var(--muted); max-width: 80ch; }
 .livebar { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }

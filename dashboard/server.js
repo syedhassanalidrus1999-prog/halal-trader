@@ -344,6 +344,89 @@ app.get("/m/:market", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---------------------------------------------------------------- my real portfolio (schema "mine", written by my_portfolio.py)
+function monthsToGoal(value, goal, monthly, yearly, cap = 600) {
+  const m = Math.pow(1 + yearly, 1 / 12) - 1;
+  let v = value, n = 0;
+  while (v < goal) { if (n >= cap) return null; v = v * (1 + m) + monthly; n++; }
+  return n;
+}
+function monthKey(iso) { return iso.slice(0, 7); }
+function addMonthKey(key, n) {
+  const [y, m] = key.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return d.toISOString().slice(0, 7);
+}
+const TH_MONTH = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+function thMonth(key) { const [y, m] = key.split("-").map(Number); return `${TH_MONTH[m - 1]} ${String(y + 543).slice(2)}`; }
+
+async function minePortfolio() {
+  if (!(await tableExists("mine", "my_snapshots"))) return null;
+  const snaps = (await pool.query(`SELECT date, total_usd, total_thb, fx, cost_usd, goal_thb FROM mine.my_snapshots ORDER BY date`)).rows;
+  if (!snaps.length) return null;
+  const last = snaps[snaps.length - 1];
+  const pos = (await pool.query(`SELECT * FROM mine.my_positions WHERE date=$1 ORDER BY value_usd DESC`, [last.date])).rows;
+  const adv = JSON.parse((await pool.query(`SELECT payload FROM mine.my_advice WHERE date=$1`, [last.date])).rows[0]?.payload || "{}");
+
+  const live = await quotes.getQuotes([...pos.map((p) => p.symbol), "THB=X"]);
+  const fx = live["THB=X"]?.price ?? last.fx;
+  let total = 0, prevTotal = 0, liveCount = 0;
+  const holdings = pos.map((p) => {
+    const q = live[p.symbol];
+    if (q?.price != null) liveCount++;
+    const price = q?.price ?? p.price;
+    const value = p.qty * price;
+    const dayPct = q?.changePct ?? null;
+    total += value;
+    prevTotal += dayPct == null ? value : value / (1 + dayPct);
+    return { ...p, price, value, dayPct, pnl: p.cost_usd ? value - p.cost_usd : null,
+             pnlPct: p.cost_usd ? value / p.cost_usd - 1 : null, avatar: avatarColor(p.symbol) };
+  });
+  holdings.forEach((h) => (h.weight = total ? h.value / total : 0));
+  const cost = holdings.reduce((a, h) => a + (h.cost_usd || 0), 0);
+  const totalThb = total * fx;
+  const goal = Number(last.goal_thb);
+  const dca = Number(adv.dca_thb || 0);
+  const eta = { flat: monthsToGoal(totalThb, goal, dca, 0), avg: monthsToGoal(totalThb, goal, dca, 0.08) };
+
+  // chart: month-end actual values + projections from this month
+  const nowKey = monthKey(new Date().toISOString());
+  const actual = new Map();
+  snaps.forEach((s) => actual.set(monthKey(s.date), Number(s.total_thb)));
+  actual.set(nowKey, totalThb);
+  const firstKey = [...actual.keys()].sort()[0];
+  const horizon = Math.min(Math.max((eta.flat ?? 24) + 2, 6), 36);
+  const labels = [], a = [], flat = [], avg = [];
+  const mRate = Math.pow(1.08, 1 / 12) - 1;
+  let vf = totalThb, va = totalThb;
+  for (let k = firstKey, i = 0; k <= addMonthKey(nowKey, horizon); k = addMonthKey(k, 1), i++) {
+    labels.push(thMonth(k));
+    a.push(actual.has(k) ? actual.get(k) : null);
+    if (k < nowKey) { flat.push(null); avg.push(null); continue; }
+    if (k > nowKey) { vf += dca; va = va * (1 + mRate) + dca; }
+    flat.push(vf); avg.push(va);
+  }
+  const etaLabel = (n) => (n == null ? "เกิน 50 ปี" : n === 0 ? "ถึงเป้าแล้ว" : thMonth(addMonthKey(nowKey, n)));
+
+  return {
+    name: adv.name || "พอร์ตของฉัน", asof: last.date, fx, total, totalThb, cost, profit: total - cost,
+    profitPct: cost ? total / cost - 1 : null, dayAbs: total - prevTotal, dayPct: prevTotal ? total / prevTotal - 1 : null,
+    goal, dca, dcaTarget: adv.dca_target, progress: goal ? Math.min(totalThb / goal, 1) : 0, remaining: Math.max(goal - totalThb, 0),
+    eta, etaText: { flat: etaLabel(eta.flat), avg: etaLabel(eta.avg) }, advice: adv.advice || [],
+    holdings, estimated: holdings.some((h) => h.qty_estimated), live: liveCount > 0,
+    quoteTime: liveCount ? new Date(Math.max(...Object.values(live).map((q) => +q.time || 0))) : null,
+    chart: { labels, actual: a, flat, avg, goal },
+  };
+}
+
+app.get("/me", async (req, res, next) => {
+  try {
+    const d = await minePortfolio();
+    if (!d) return res.render("empty", { market: { key: "me", short: "จริง", name: "พอร์ตของฉัน" }, fmt, active: "me" });
+    res.render("me", { d, fmt, active: "me" });
+  } catch (e) { next(e); }
+});
+
 app.use((err, req, res, next) => {
   console.error(err);
   res.status(500).send("Error: " + err.message);
@@ -353,4 +436,4 @@ if (require.main === module) {
   const port = process.env.PORT || 3000;
   app.listen(port, () => console.log(`Dashboard on http://localhost:${port}`));
 }
-module.exports = { app, averageCosts, heatColor, sparkline, alignIndex, timeWeighted };
+module.exports = { app, averageCosts, heatColor, sparkline, alignIndex, timeWeighted, monthsToGoal };

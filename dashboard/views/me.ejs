@@ -1,0 +1,108 @@
+<%- include("_header", { title: d.name, active: "me" }) %>
+<% const st = { COMPLIANT: "ผ่าน", NOT_COMPLIANT: "ไม่ผ่าน", NEEDS_REVIEW: "ตรวจเพิ่ม", FUND: "กองทุนฮะลาล" };
+   const tag = { sell: "ขาย", buy: "ซื้อ", review: "ตรวจเอง", warn: "ระวัง", info: "หมายเหตุ" }; %>
+
+<div class="pagehead">
+  <h1><span class="mkt">จริง</span><%= d.name %></h1>
+  <div class="livebar"><span class="dot <%= d.live ? '' : 'off' %>"></span><%= d.live
+    ? `ราคาล่าสุด ${fmt.time(d.quoteTime)} น. ล่าช้าประมาณ 15 นาที`
+    : `ราคาปิดวันที่ ${fmt.thDate(d.asof)}` %></div>
+</div>
+
+<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+  <div>
+    <div class="muted small">มูลค่าพอร์ตตอนนี้</div>
+    <div style="font-size:32px;font-weight:600;letter-spacing:-.01em;line-height:1.2"><%= fmt.money(d.totalThb, 0) %> <span class="muted" style="font-size:14px;font-weight:500">บาท</span></div>
+    <div class="small"><%= fmt.money(d.total) %> USD <span class="muted">· 1 USD = <%= fmt.money(d.fx) %> บาท</span></div>
+    <div class="<%= fmt.cls(d.dayAbs) %>" style="font-weight:500">วันนี้ <%= fmt.signed(d.dayAbs) %> USD (<%= fmt.pct(d.dayPct) %>)</div>
+  </div>
+  <div class="small" style="text-align:right">ต้นทุน <b><%= fmt.money(d.cost) %></b> USD<br>
+    กำไร/ขาดทุน <b class="<%= fmt.cls(d.profit) %>"><%= fmt.signed(d.profit) %> USD (<%= fmt.pct(d.profitPct) %>)</b></div>
+</div>
+
+<section class="panel goal" aria-label="ความคืบหน้าสู่เป้าหมาย">
+  <div class="goal-top">
+    <div>เป้าหมาย <b><%= fmt.money(d.goal, 0) %></b> บาท</div>
+    <div class="small muted">ไปแล้ว <b style="color:var(--text)"><%= (d.progress * 100).toFixed(1) %>%</b> · ขาดอีก <b style="color:var(--text)"><%= fmt.money(d.remaining, 0) %></b> บาท</div>
+  </div>
+  <div class="goalbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<%= Math.round(d.progress * 100) %>"><span style="width:<%= (d.progress * 100).toFixed(1) %>%"></span></div>
+  <div class="goal-facts">
+    <div><div class="lbl">DCA ต่อเดือน</div><div class="val"><%= fmt.money(d.dca, 0) %> บาท → <%= d.dcaTarget %></div></div>
+    <div><div class="lbl">ถึงเป้า ถ้าตลาดนิ่ง</div><div class="val"><%= d.etaText.flat %><% if (d.eta.flat) { %> <span class="small muted">(<%= d.eta.flat %> เดือน)</span><% } %></div></div>
+    <div><div class="lbl">ถ้าตลาดขึ้นเฉลี่ย 8%/ปี</div><div class="val"><%= d.etaText.avg %><% if (d.eta.avg) { %> <span class="small muted">(<%= d.eta.avg %> เดือน)</span><% } %></div></div>
+  </div>
+</section>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head">
+      <div class="legend">
+        <span style="--c:var(--s-ours)">มูลค่าจริง</span>
+        <span style="--c:var(--s-cash)">ถ้าตลาดนิ่ง</span>
+        <span style="--c:var(--s-index)">ถ้าขึ้นเฉลี่ย 8%/ปี</span>
+        <span style="--c:var(--s-bench)">เป้าหมาย</span>
+      </div>
+    </div>
+    <div class="panel-body"><div class="chart-box"><canvas id="proj" role="img" aria-label="กราฟมูลค่าพอร์ตและเส้นทางคาดการณ์สู่เป้าหมาย"></canvas></div></div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>สิ่งที่ควรทำเดือนนี้</h2></div>
+    <div class="panel-body">
+      <ul class="advice">
+        <% d.advice.forEach(a => { %><li><span class="tag <%= a.kind %>"><%= tag[a.kind] || a.kind %></span><span><%= a.text %></span></li><% }) %>
+      </ul>
+      <p class="small muted" style="margin:10px 0 0">ระบบไม่ส่งคำสั่งซื้อขายเอง ซื้อขายในแอปโบรกเกอร์แล้วแก้ไฟล์ my_portfolio.json ให้ตรง</p>
+    </div>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head"><h2>หุ้นที่ถือ (<%= d.holdings.length %>)</h2>
+    <% if (d.estimated) { %><span class="small muted">* จำนวนหุ้นประมาณจากมูลค่า ใส่จำนวนจริงเพื่อความแม่นยำ</span><% } %></div>
+  <div class="tbl-wrap">
+    <table class="holdings">
+      <thead><tr><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">มูลค่า (USD)</th><th class="num">สัดส่วน</th>
+        <th class="num">ต้นทุน</th><th class="num">กำไร</th><th class="num">วันนี้</th><th>ชะรีอะฮ์</th><th class="num">หนี้/มูลค่าตลาด</th></tr></thead>
+      <tbody>
+        <% d.holdings.forEach(h => { %>
+        <tr>
+          <td><div class="sec"><span class="av" style="background:<%= h.avatar %>"><%= h.symbol[0] %></span><b><%= h.symbol %></b></div></td>
+          <td class="num"><%= Number(h.qty).toFixed(4) %><%= h.qty_estimated ? "*" : "" %></td>
+          <td class="num"><%= fmt.money(h.price) %></td>
+          <td class="num"><%= fmt.money(h.value) %></td>
+          <td class="num"><span class="wcell"><%= fmt.ratio(h.weight) %><span class="wbar" style="width:<%= Math.max(4, h.weight * 90).toFixed(0) %>px"></span></span></td>
+          <td class="num"><%= fmt.money(h.cost_usd) %></td>
+          <td class="num"><span class="pill <%= fmt.cls(h.pnlPct) %>"><%= fmt.pct(h.pnlPct) %></span></td>
+          <td class="num <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></td>
+          <td><span class="status <%= h.status %>" title="<%= h.reasons || '' %>"><%= st[h.status] || h.status %></span></td>
+          <td class="num"><%= h.status === "FUND" ? "–" : fmt.ratio(h.debt_ratio) %></td>
+        </tr><% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
+<p class="small muted" style="margin-top:14px">เส้นคาดการณ์เป็นสมมติฐาน ไม่ใช่การพยากรณ์ ตลาดอาจขึ้นหรือลงต่างจากนี้มาก และค่าเงินบาทมีผลต่อมูลค่าในหน่วยบาท · ไม่ใช่คำแนะนำการลงทุน</p>
+
+<script>
+(function () {
+  const c = <%- JSON.stringify(d.chart) %>;
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const line = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 2, spanGaps: true, tension: 0.15, ...extra });
+  new Chart(document.getElementById("proj"), {
+    type: "line",
+    data: { labels: c.labels, datasets: [
+      line("มูลค่าจริง", c.actual, css("--s-ours"), { borderWidth: 2.6, pointRadius: 3 }),
+      line("ถ้าตลาดนิ่ง", c.flat, "#9aa1ad", { borderDash: [5, 4] }),
+      line("ถ้าขึ้นเฉลี่ย 8%/ปี", c.avg, css("--s-index"), { borderDash: [5, 4] }),
+      line("เป้าหมาย", c.labels.map(() => c.goal), css("--s-bench"), { borderWidth: 1.5 }),
+    ] },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => x.raw == null ? null : `${x.dataset.label}: ${Math.round(x.raw).toLocaleString("en-US")} บาท` } } },
+      scales: { x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 14, color: "#9aa1ad" } },
+                y: { grid: { color: "#f0f1f4" }, ticks: { color: "#9aa1ad", callback: (v) => (v / 1000).toLocaleString("en-US") + "k" } } },
+    },
+  });
+})();
+</script>
+</main></div></body></html>

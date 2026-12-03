@@ -1,0 +1,297 @@
+"""
+My real portfolio (held at the broker, e.g. Dime) — tracking + monthly advice. It never places orders.
+
+What it does each run:
+  1. values the holdings in my_portfolio.json (USD and THB)
+  2. screens every stock with the AAOIFI screener (ETFs in "funds" are trusted to their own Shariah board)
+  3. measures progress to the goal (e.g. 100,000 THB) and how many months are left with the monthly DCA
+  4. writes "what to do this month": sell non-compliant stocks, review unclear ones, buy the DCA target
+
+Holdings come from my_portfolio.json (or the env var MY_PORTFOLIO_JSON, which wins).
+If a holding has "qty": null, the share count is estimated from "value_usd" at the close of "value_date".
+After you buy or sell in the app, update qty / cost_usd in the file.
+
+  python my_portfolio.py run       # fetch prices, screen, save snapshot + advice
+  python my_portfolio.py status    # print the latest snapshot
+Storage: DATABASE_URL (Postgres schema "mine") or the local file mine.db.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Callable, Optional
+
+import pandas as pd
+
+from aaoifi_screener import ScreenResult, Status
+from storage import Store, default_target
+
+SCHEMA = "mine"
+FX_SYMBOL = "THB=X"          # Yahoo: THB per 1 USD
+GROWTH_CASES = {"flat": 0.0, "avg": 0.08}   # yearly return assumptions for the projection (not a forecast)
+
+DDL = {
+    "my_snapshots": [("date", "TEXT"), ("total_usd", "REAL"), ("total_thb", "REAL"), ("fx", "REAL"),
+                     ("cost_usd", "REAL"), ("goal_thb", "REAL")],
+    "my_positions": [("date", "TEXT"), ("symbol", "TEXT"), ("qty", "REAL"), ("qty_estimated", "INTEGER"),
+                     ("price", "REAL"), ("value_usd", "REAL"), ("cost_usd", "REAL"), ("status", "TEXT"),
+                     ("debt_ratio", "REAL"), ("cash_ratio", "REAL"), ("impermissible_ratio", "REAL"),
+                     ("reasons", "TEXT")],
+    "my_advice": [("date", "TEXT"), ("payload", "TEXT")],
+}
+PKS = {"my_snapshots": ["date"], "my_positions": ["date", "symbol"], "my_advice": ["date"]}
+
+
+# --------------------------------------------------------------------------- config
+def load_config(path: str = "my_portfolio.json") -> dict:
+    raw = os.environ.get("MY_PORTFOLIO_JSON")
+    cfg = json.loads(raw) if raw else json.load(open(path, encoding="utf-8"))
+    for h in cfg["holdings"]:
+        h["symbol"] = h["symbol"].strip().upper()
+    cfg.setdefault("funds", [])
+    cfg.setdefault("max_weight_warn", 0.35)
+    cfg["funds"] = [s.upper() for s in cfg["funds"]] + [cfg["dca_target"].upper()]
+    return cfg
+
+
+# --------------------------------------------------------------------------- maths
+def months_to_goal(value: float, goal: float, monthly: float, yearly_return: float, cap: int = 600) -> Optional[int]:
+    """Months until value >= goal, adding `monthly` at the end of each month."""
+    m = (1 + yearly_return) ** (1 / 12) - 1
+    v, n = value, 0
+    while v < goal:
+        if n >= cap:
+            return None
+        v = v * (1 + m) + monthly
+        n += 1
+    return n
+
+
+def projection(value: float, monthly: float, yearly_return: float, months: int) -> list[float]:
+    m = (1 + yearly_return) ** (1 / 12) - 1
+    out, v = [value], value
+    for _ in range(months):
+        v = v * (1 + m) + monthly
+        out.append(v)
+    return out
+
+
+def add_months(d: date, n: int) -> date:
+    y, mo = divmod(d.month - 1 + n, 12)
+    return date(d.year + y, mo + 1, 1)
+
+
+# --------------------------------------------------------------------------- one run
+@dataclass
+class Position:
+    symbol: str
+    qty: float
+    qty_estimated: bool
+    price: float
+    cost_usd: float
+    status: str
+    is_fund: bool
+    screen: Optional[ScreenResult] = None
+
+    @property
+    def value(self) -> float:
+        return self.qty * self.price
+
+
+@dataclass
+class Snapshot:
+    asof: date
+    fx: float
+    positions: list[Position]
+    goal_thb: float
+    dca_thb: float
+    advice: list[dict] = field(default_factory=list)
+    eta: dict = field(default_factory=dict)
+
+    @property
+    def total_usd(self) -> float:
+        return sum(p.value for p in self.positions)
+
+    @property
+    def total_thb(self) -> float:
+        return self.total_usd * self.fx
+
+    @property
+    def cost_usd(self) -> float:
+        return sum(p.cost_usd for p in self.positions)
+
+
+def _price_on(closes: pd.Series, d: date) -> float:
+    s = closes.dropna()
+    s = s[s.index <= pd.Timestamp(d)]
+    if s.empty:
+        raise ValueError(f"no price for {closes.name} on or before {d}")
+    return float(s.iloc[-1])
+
+
+def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[str]], list[ScreenResult]]) -> Snapshot:
+    closes = closes.sort_index().ffill()
+    asof = closes.drop(columns=[FX_SYMBOL], errors="ignore").dropna(how="all").index[-1].date()
+    fx = float(closes[FX_SYMBOL].dropna().iloc[-1])
+    funds = set(cfg["funds"])
+    stocks = [h["symbol"] for h in cfg["holdings"] if h["symbol"] not in funds]
+    screens = {r.symbol: r for r in screen_fn(stocks)} if stocks else {}
+
+    positions = []
+    for h in cfg["holdings"]:
+        s = h["symbol"]
+        price = float(closes[s].dropna().iloc[-1])
+        est = h.get("qty") in (None, "", 0)
+        qty = (float(h["value_usd"]) / _price_on(closes[s], date.fromisoformat(cfg["value_date"]))) if est \
+            else float(h["qty"])
+        if s in funds:
+            status, scr = "FUND", None
+        else:
+            scr = screens.get(s)
+            status = scr.status.value if scr else Status.NEEDS_REVIEW.value
+        positions.append(Position(s, qty, est, price, float(h.get("cost_usd") or 0), status, s in funds, scr))
+
+    snap = Snapshot(asof, fx, positions, float(cfg["goal_thb"]), float(cfg["dca_thb"]))
+    snap.eta = {k: months_to_goal(snap.total_thb, snap.goal_thb, snap.dca_thb, r) for k, r in GROWTH_CASES.items()}
+    snap.advice = make_advice(snap, cfg)
+    return snap
+
+
+def make_advice(snap: Snapshot, cfg: dict) -> list[dict]:
+    out = []
+    target = cfg["dca_target"].upper()
+    total = snap.total_usd or 1
+    freed = 0.0
+    for p in snap.positions:
+        why = "; ".join(p.screen.reasons) if p.screen and p.screen.reasons else ""
+        if p.status == Status.NOT_COMPLIANT.value:
+            freed += p.value
+            out.append({"kind": "sell", "symbol": p.symbol, "usd": round(p.value, 2),
+                        "text": f"ขาย {p.symbol} ทั้งหมด (~{p.value:,.2f} USD) เพราะไม่ผ่านเกณฑ์ AAOIFI" + (f": {why}" if why else "")})
+        elif p.status == Status.NEEDS_REVIEW.value:
+            out.append({"kind": "review", "symbol": p.symbol,
+                        "text": f"{p.symbol} ข้อมูลไม่พอจะตัดสิน: อย่าซื้อเพิ่ม และตรวจงบการเงินเอง" + (f" ({why})" if why else "")})
+    if freed:
+        out.append({"kind": "buy", "symbol": target, "usd": round(freed, 2),
+                    "text": f"เอาเงินที่ขายได้ (~{freed:,.2f} USD) ไปซื้อ {target}"})
+    dca_usd = snap.dca_thb / snap.fx
+    out.append({"kind": "buy", "symbol": target, "usd": round(dca_usd, 2), "thb": snap.dca_thb,
+                "text": f"DCA เดือนนี้: ซื้อ {target} {snap.dca_thb:,.0f} บาท (~{dca_usd:,.2f} USD)"})
+    for p in snap.positions:
+        w = p.value / total
+        if w > cfg["max_weight_warn"] and not p.is_fund:
+            out.append({"kind": "warn", "symbol": p.symbol,
+                        "text": f"{p.symbol} คิดเป็น {w:.0%} ของพอร์ต ไม่ต้องขาย แต่อย่าซื้อเพิ่ม ให้เงินใหม่ช่วยเกลี่ยสัดส่วน"})
+    if any(p.qty_estimated for p in snap.positions):
+        out.append({"kind": "info", "text": "จำนวนหุ้นบางตัวเป็นค่าประมาณ ใส่จำนวนจริงจากแอปใน my_portfolio.json แล้วตัวเลขจะแม่นขึ้น"})
+    return out
+
+
+# --------------------------------------------------------------------------- storage
+def open_store(target: str) -> Store:
+    st = Store(target, schema=SCHEMA)
+    for t, cols in DDL.items():
+        parts = [f"{n} {'DOUBLE PRECISION' if (st.pg and ty == 'REAL') else ty}" for n, ty in cols]
+        st.execute(f"CREATE TABLE IF NOT EXISTS {t} ({', '.join(parts)}, PRIMARY KEY ({', '.join(PKS[t])}))")
+    st.commit()
+    return st
+
+
+def _upsert(st: Store, table: str, row: dict) -> None:
+    cols, pk = list(row), PKS[table]
+    ph = ", ".join(["?"] * len(cols))
+    if st.pg:
+        upd = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c not in pk)
+        sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({ph}) ON CONFLICT ({', '.join(pk)}) DO UPDATE SET {upd}"
+    else:
+        sql = f"INSERT OR REPLACE INTO {table} ({', '.join(cols)}) VALUES ({ph})"
+    st.execute(sql, row.values())
+
+
+def save(st: Store, snap: Snapshot, cfg: dict) -> None:
+    d = snap.asof.isoformat()
+    _upsert(st, "my_snapshots", {"date": d, "total_usd": snap.total_usd, "total_thb": snap.total_thb, "fx": snap.fx,
+                                 "cost_usd": snap.cost_usd, "goal_thb": snap.goal_thb})
+    st.execute("DELETE FROM my_positions WHERE date=?", (d,))   # holdings may have been removed from the file
+    for p in snap.positions:
+        s = p.screen
+        _upsert(st, "my_positions", {
+            "date": d, "symbol": p.symbol, "qty": p.qty, "qty_estimated": int(p.qty_estimated), "price": p.price,
+            "value_usd": p.value, "cost_usd": p.cost_usd, "status": p.status,
+            "debt_ratio": s.debt_ratio if s else None, "cash_ratio": s.cash_ratio if s else None,
+            "impermissible_ratio": s.impermissible_ratio if s else None,
+            "reasons": "; ".join(s.reasons) if s else ("กองทุนคัดกรองโดยคณะกรรมการชะรีอะฮ์ของกองทุนเอง" if p.is_fund else "")})
+    _upsert(st, "my_advice", {"date": d, "payload": json.dumps(
+        {"advice": snap.advice, "eta": snap.eta, "dca_thb": snap.dca_thb, "dca_target": cfg["dca_target"],
+         "name": cfg.get("name", "พอร์ตของฉัน")}, ensure_ascii=False)})
+    st.set("last_run", d)
+    st.commit()
+
+
+# --------------------------------------------------------------------------- CLI
+def print_snapshot(snap: Snapshot) -> None:
+    print(f"\nพอร์ตของฉัน ณ {snap.asof}   (1 USD = {snap.fx:.2f} บาท)")
+    print(f"{'หุ้น':<6}{'จำนวน':>10}{'ราคา':>10}{'มูลค่า USD':>12}{'กำไร%':>8}  สถานะ")
+    for p in snap.positions:
+        pnl = (p.value / p.cost_usd - 1) if p.cost_usd else 0
+        q = f"{p.qty:.4f}" + ("*" if p.qty_estimated else "")
+        print(f"{p.symbol:<6}{q:>10}{p.price:>10.2f}{p.value:>12,.2f}{pnl:>8.1%}  {p.status}")
+    print(f"\nรวม {snap.total_usd:,.2f} USD = {snap.total_thb:,.0f} บาท   เป้า {snap.goal_thb:,.0f} บาท "
+          f"({snap.total_thb / snap.goal_thb:.0%})")
+    for k, label in (("flat", "ถ้าตลาดนิ่ง"), ("avg", "ถ้าตลาดขึ้นเฉลี่ย 8%/ปี")):
+        n = snap.eta.get(k)
+        print(f"  {label}: " + ("ถึงเป้าแล้ว" if n == 0 else f"อีก ~{n} เดือน ({add_months(snap.asof, n):%m/%Y})" if n else "เกิน 50 ปี"))
+    print("\nสิ่งที่ควรทำเดือนนี้:")
+    for a in snap.advice:
+        print("  -", a["text"])
+    if any(p.qty_estimated for p in snap.positions):
+        print("\n* = จำนวนหุ้นประมาณจาก value_usd")
+
+
+def cmd_run(a, fetch=None, screen_fn=None) -> int:
+    cfg = load_config(a.config)
+    if fetch is None:
+        from paper_trader import fetch_market
+        fetch = lambda syms: fetch_market(syms, days=40).close
+    if screen_fn is None:
+        from paper_trader import screen_live
+        screen_fn = screen_live
+    syms = sorted({h["symbol"] for h in cfg["holdings"]})
+    closes = fetch(syms + [FX_SYMBOL])
+    snap = build_snapshot(cfg, closes, screen_fn)
+    st = open_store(default_target("mine.db", a.db))
+    save(st, snap, cfg)
+    st.close()
+    print_snapshot(snap)
+    return 0
+
+
+def cmd_status(a) -> int:
+    st = open_store(default_target("mine.db", a.db))
+    row = st.query("SELECT date, total_usd, total_thb, fx, goal_thb FROM my_snapshots ORDER BY date DESC LIMIT 1")
+    if not row:
+        print("ยังไม่มีข้อมูล รัน `python my_portfolio.py run` ก่อน")
+        return 1
+    d, usd, thb, fx, goal = row[0]
+    print(f"{d}: {usd:,.2f} USD = {thb:,.0f} บาท (เป้า {goal:,.0f}, {thb / goal:.0%})")
+    adv = json.loads(st.scalar("SELECT payload FROM my_advice WHERE date=?", (d,)))
+    for x in adv["advice"]:
+        print("  -", x["text"])
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Track my real portfolio (no orders are placed)")
+    ap.add_argument("command", choices=["run", "status"])
+    ap.add_argument("--config", default="my_portfolio.json")
+    ap.add_argument("--db", default=None, help="database (default: DATABASE_URL, else mine.db)")
+    a = ap.parse_args(argv)
+    return cmd_run(a) if a.command == "run" else cmd_status(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

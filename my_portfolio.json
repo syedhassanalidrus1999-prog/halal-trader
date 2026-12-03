@@ -1,0 +1,15 @@
+{
+  "name": "พอร์ตของฉัน (Dime)",
+  "goal_thb": 100000,
+  "dca_thb": 2000,
+  "dca_target": "SPUS",
+  "funds": ["SPUS", "HLAL", "MNZL"],
+  "max_weight_warn": 0.35,
+  "value_date": "2026-12-03",
+  "holdings": [
+    {"symbol": "MSFT", "qty": null, "cost_usd": 914.79, "value_usd": 1091.62},
+    {"symbol": "NVDA", "qty": null, "cost_usd": 767.70, "value_usd": 582.28},
+    {"symbol": "DVN",  "qty": null, "cost_usd": 452.27, "value_usd": 423.47},
+    {"symbol": "AMT",  "qty": null, "cost_usd": 309.50, "value_usd": 326.14}
+  ]
+}
