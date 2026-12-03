@@ -7,9 +7,10 @@ What it does each run:
   3. measures progress to the goal (e.g. 100,000 THB) and how many months are left with the monthly DCA
   4. writes "what to do this month": sell non-compliant stocks, review unclear ones, buy the DCA target
 
-Holdings come from my_portfolio.json (or the env var MY_PORTFOLIO_JSON, which wins).
-If a holding has "qty": null, the share count is estimated from "value_usd" at the close of "value_date".
-After you buy or sell in the app, update qty / cost_usd in the file.
+Holdings and settings live in the database (table my_holdings + meta) and are edited on the dashboard
+(/me: record a trade, fix a holding, change the goal). my_portfolio.json (or env MY_PORTFOLIO_JSON) is only
+read once, to seed an empty database. A holding with "qty": null there gets its share count estimated from
+"value_usd" at the close of "value_date".
 
   python my_portfolio.py run       # fetch prices, screen, save snapshot + advice
   python my_portfolio.py status    # print the latest snapshot
@@ -42,8 +43,10 @@ DDL = {
                      ("debt_ratio", "REAL"), ("cash_ratio", "REAL"), ("impermissible_ratio", "REAL"),
                      ("reasons", "TEXT")],
     "my_advice": [("date", "TEXT"), ("payload", "TEXT")],
+    "my_holdings": [("symbol", "TEXT"), ("qty", "REAL"), ("cost_usd", "REAL"), ("estimated", "INTEGER")],
 }
-PKS = {"my_snapshots": ["date"], "my_positions": ["date", "symbol"], "my_advice": ["date"]}
+PKS = {"my_snapshots": ["date"], "my_positions": ["date", "symbol"], "my_advice": ["date"], "my_holdings": ["symbol"]}
+SETTING_KEYS = ("name", "goal_thb", "dca_thb", "dca_target", "funds", "max_weight_warn")
 
 
 # --------------------------------------------------------------------------- config
@@ -135,7 +138,8 @@ def _price_on(closes: pd.Series, d: date) -> float:
 
 def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[str]], list[ScreenResult]]) -> Snapshot:
     closes = closes.sort_index().ffill()
-    asof = closes.drop(columns=[FX_SYMBOL], errors="ignore").dropna(how="all").index[-1].date()
+    prices = closes.drop(columns=[FX_SYMBOL], errors="ignore").dropna(how="all")
+    asof = (prices.index[-1] if not prices.empty else closes[FX_SYMBOL].dropna().index[-1]).date()
     fx = float(closes[FX_SYMBOL].dropna().iloc[-1])
     funds = set(cfg["funds"])
     stocks = [h["symbol"] for h in cfg["holdings"] if h["symbol"] not in funds]
@@ -145,9 +149,10 @@ def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[st
     for h in cfg["holdings"]:
         s = h["symbol"]
         price = float(closes[s].dropna().iloc[-1])
-        est = h.get("qty") in (None, "", 0)
-        qty = (float(h["value_usd"]) / _price_on(closes[s], date.fromisoformat(cfg["value_date"]))) if est \
-            else float(h["qty"])
+        if h.get("qty") in (None, "", 0):
+            est, qty = True, float(h["value_usd"]) / _price_on(closes[s], date.fromisoformat(cfg["value_date"]))
+        else:
+            est, qty = bool(h.get("estimated")), float(h["qty"])
         if s in funds:
             status, scr = "FUND", None
         else:
@@ -187,7 +192,7 @@ def make_advice(snap: Snapshot, cfg: dict) -> list[dict]:
             out.append({"kind": "warn", "symbol": p.symbol,
                         "text": f"{p.symbol} คิดเป็น {w:.0%} ของพอร์ต ไม่ต้องขาย แต่อย่าซื้อเพิ่ม ให้เงินใหม่ช่วยเกลี่ยสัดส่วน"})
     if any(p.qty_estimated for p in snap.positions):
-        out.append({"kind": "info", "text": "จำนวนหุ้นบางตัวเป็นค่าประมาณ ใส่จำนวนจริงจากแอปใน my_portfolio.json แล้วตัวเลขจะแม่นขึ้น"})
+        out.append({"kind": "info", "text": "จำนวนหุ้นบางตัวเป็นค่าประมาณ แก้ให้ตรงกับแอปได้ในหน้า dashboard (แก้ยอดถือ)"})
     return out
 
 
@@ -197,8 +202,37 @@ def open_store(target: str) -> Store:
     for t, cols in DDL.items():
         parts = [f"{n} {'DOUBLE PRECISION' if (st.pg and ty == 'REAL') else ty}" for n, ty in cols]
         st.execute(f"CREATE TABLE IF NOT EXISTS {t} ({', '.join(parts)}, PRIMARY KEY ({', '.join(PKS[t])}))")
+    idcol = "id SERIAL PRIMARY KEY" if st.pg else "id INTEGER PRIMARY KEY AUTOINCREMENT"
+    real = "DOUBLE PRECISION" if st.pg else "REAL"
+    st.execute(f"CREATE TABLE IF NOT EXISTS my_trades ({idcol}, date TEXT, symbol TEXT, side TEXT, qty {real}, "
+               f"price_usd {real}, fee_usd {real}, realized_usd {real}, created_at TEXT)")
     st.commit()
     return st
+
+
+def seed_from_config(st: Store, cfg: dict, closes: pd.DataFrame) -> None:
+    """Copy the JSON file into the database once (estimating qty where it is null)."""
+    for h in cfg["holdings"]:
+        est = h.get("qty") in (None, "", 0)
+        qty = (float(h["value_usd"]) / _price_on(closes[h["symbol"]], date.fromisoformat(cfg["value_date"]))) if est \
+            else float(h["qty"])
+        _upsert(st, "my_holdings", {"symbol": h["symbol"], "qty": qty, "cost_usd": float(h.get("cost_usd") or 0),
+                                    "estimated": int(est)})
+    for k in SETTING_KEYS:
+        if k in cfg:
+            st.set(k, [f for f in cfg[k] if f != cfg["dca_target"].upper()] if k == "funds" else cfg[k])
+    st.set("seeded", True)
+    st.commit()
+
+
+def config_from_db(st: Store) -> dict:
+    cfg = {k: st.get(k) for k in SETTING_KEYS}
+    cfg["dca_target"] = (cfg["dca_target"] or "SPUS").upper()
+    cfg["funds"] = [f.upper() for f in (cfg["funds"] or ["SPUS", "HLAL", "MNZL"])] + [cfg["dca_target"]]
+    cfg["max_weight_warn"] = cfg["max_weight_warn"] or 0.35
+    cfg["holdings"] = [{"symbol": s, "qty": q, "cost_usd": c, "estimated": bool(e)} for s, q, c, e in st.query(
+        "SELECT symbol, qty, cost_usd, estimated FROM my_holdings WHERE qty > 1e-9 ORDER BY symbol")]
+    return cfg
 
 
 def _upsert(st: Store, table: str, row: dict) -> None:
@@ -253,17 +287,21 @@ def print_snapshot(snap: Snapshot) -> None:
 
 
 def cmd_run(a, fetch=None, screen_fn=None) -> int:
-    cfg = load_config(a.config)
     if fetch is None:
         from paper_trader import fetch_market
         fetch = lambda syms: fetch_market(syms, days=40).close
     if screen_fn is None:
         from paper_trader import screen_live
         screen_fn = screen_live
-    syms = sorted({h["symbol"] for h in cfg["holdings"]})
-    closes = fetch(syms + [FX_SYMBOL])
-    snap = build_snapshot(cfg, closes, screen_fn)
     st = open_store(default_target("mine.db", a.db))
+    if not st.get("seeded"):
+        seed_cfg = load_config(a.config)
+        closes = fetch(sorted({h["symbol"] for h in seed_cfg["holdings"]}) + [FX_SYMBOL])
+        seed_from_config(st, seed_cfg, closes)
+        print("เริ่มพอร์ตจาก", a.config, "(ครั้งแรกครั้งเดียว ต่อจากนี้แก้ในหน้า dashboard)")
+    cfg = config_from_db(st)
+    closes = fetch(sorted({h["symbol"] for h in cfg["holdings"]}) + [FX_SYMBOL])
+    snap = build_snapshot(cfg, closes, screen_fn)
     save(st, snap, cfg)
     st.close()
     print_snapshot(snap)

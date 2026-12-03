@@ -117,3 +117,48 @@ def test_cli_run_saves_and_reruns_same_day(tmp_path, backend, monkeypatch):
 def test_env_var_overrides_file(monkeypatch, tmp_path):
     monkeypatch.setenv("MY_PORTFOLIO_JSON", json.dumps(cfg(goal_thb=5)))
     assert mp.load_config(str(tmp_path / "missing.json"))["goal_thb"] == 5
+
+
+def _args(tmp_path, backend):
+    path = tmp_path / "my.json"
+    path.write_text(json.dumps(CFG), encoding="utf-8")
+    if backend == "postgres":
+        st = mp.open_store(PG_URL); st.reset(); st.close()
+        db = PG_URL
+    else:
+        db = str(tmp_path / "mine.db")
+    return type("A", (), {"config": str(path), "db": db})()
+
+
+@pytest.mark.parametrize("backend", ["sqlite"] + (["postgres"] if PG_URL else []))
+def test_seed_once_then_database_is_the_source(tmp_path, backend, monkeypatch):
+    monkeypatch.delenv("MY_PORTFOLIO_JSON", raising=False)
+    a = _args(tmp_path, backend)
+    run = lambda: mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener(bad={"AMT"}))
+    run()
+    st = mp.open_store(a.db)
+    hold = {s: (q, e) for s, q, e in st.query("SELECT symbol, qty, estimated FROM my_holdings")}
+    assert hold["MSFT"][1] == 1 and hold["NVDA"] == (3, 0)            # estimated flag kept from the seed
+    assert st.get("seeded") and st.get("dca_target") == "SPUS" and "SPUS" not in st.get("funds")
+    # the dashboard sells AMT and fixes MSFT; the JSON file is no longer read
+    st.execute("DELETE FROM my_holdings WHERE symbol='AMT'")
+    st.execute("UPDATE my_holdings SET qty=2, estimated=0 WHERE symbol='MSFT'")
+    st.set("dca_thb", 3000)
+    st.commit(); st.close()
+    run()
+    st = mp.open_store(a.db)
+    pos = {s: (q, e) for s, q, e in st.query(
+        "SELECT symbol, qty, qty_estimated FROM my_positions WHERE date=(SELECT MAX(date) FROM my_positions)")}
+    assert "AMT" not in pos and pos["MSFT"] == (2, 0)
+    adv = json.loads(st.scalar("SELECT payload FROM my_advice"))
+    assert adv["dca_thb"] == 3000 and not any(x["kind"] == "sell" for x in adv["advice"])
+    st.close()
+
+
+def test_empty_portfolio_still_runs(tmp_path, monkeypatch):
+    monkeypatch.delenv("MY_PORTFOLIO_JSON", raising=False)
+    a = _args(tmp_path, "sqlite")
+    mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener())
+    st = mp.open_store(a.db)
+    st.execute("DELETE FROM my_holdings"); st.commit(); st.close()
+    assert mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener()) == 0

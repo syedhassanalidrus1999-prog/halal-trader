@@ -1,13 +1,16 @@
 <%- include("_header", { title: d.name, active: "me" }) %>
-<% const st = { COMPLIANT: "ผ่าน", NOT_COMPLIANT: "ไม่ผ่าน", NEEDS_REVIEW: "ตรวจเพิ่ม", FUND: "กองทุนฮะลาล" };
-   const tag = { sell: "ขาย", buy: "ซื้อ", review: "ตรวจเอง", warn: "ระวัง", info: "หมายเหตุ" }; %>
+<% const st = { COMPLIANT: "ผ่าน", NOT_COMPLIANT: "ไม่ผ่าน", NEEDS_REVIEW: "ตรวจเพิ่ม", FUND: "กองทุนฮะลาล", PENDING: "รอคัดกรอง" };
+   const tag = { sell: "ขาย", buy: "ซื้อ", review: "ตรวจเอง", warn: "ระวัง", info: "หมายเหตุ", done: "เสร็จแล้ว" };
+   const q4 = (x) => Number(x).toLocaleString("en-US", { maximumFractionDigits: 6 }); %>
 
 <div class="pagehead">
   <h1><span class="mkt">จริง</span><%= d.name %></h1>
   <div class="livebar"><span class="dot <%= d.live ? '' : 'off' %>"></span><%= d.live
     ? `ราคาล่าสุด ${fmt.time(d.quoteTime)} น. ล่าช้าประมาณ 15 นาที`
-    : `ราคาปิดวันที่ ${fmt.thDate(d.asof)}` %></div>
+    : d.asof ? `ราคาปิดวันที่ ${fmt.thDate(d.asof)}` : "ยังไม่มีราคา" %></div>
 </div>
+
+<% if (flash) { %><div class="flash <%= flash.ok ? 'ok' : 'bad' %>" role="status"><%= flash.text %></div><% } %>
 
 <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:14px">
   <div>
@@ -38,7 +41,7 @@
     <div class="panel-head">
       <div class="legend">
         <span style="--c:var(--s-ours)">มูลค่าจริง</span>
-        <span style="--c:var(--s-cash)">ถ้าตลาดนิ่ง</span>
+        <span style="--c:#9aa1ad">ถ้าตลาดนิ่ง</span>
         <span style="--c:var(--s-index)">ถ้าขึ้นเฉลี่ย 8%/ปี</span>
         <span style="--c:var(--s-bench)">เป้าหมาย</span>
       </div>
@@ -49,25 +52,45 @@
     <div class="panel-head"><h2>สิ่งที่ควรทำเดือนนี้</h2></div>
     <div class="panel-body">
       <ul class="advice">
-        <% d.advice.forEach(a => { %><li><span class="tag <%= a.kind %>"><%= tag[a.kind] || a.kind %></span><span><%= a.text %></span></li><% }) %>
+        <% d.advice.forEach(a => { %><li><span class="tag <%= a.kind %>"><%= tag[a.kind] || a.kind %></span>
+          <span><%= a.text %><% if (a.prefill) { %><br><button type="button" class="linkbtn" data-prefill='<%= JSON.stringify(a.prefill) %>'>บันทึกว่าทำแล้ว</button><% } %></span></li><% }) %>
       </ul>
-      <p class="small muted" style="margin:10px 0 0">ระบบไม่ส่งคำสั่งซื้อขายเอง ซื้อขายในแอปโบรกเกอร์แล้วแก้ไฟล์ my_portfolio.json ให้ตรง</p>
     </div>
   </section>
 </div>
 
+<section class="panel" id="trade">
+  <div class="panel-head"><h2>บันทึกการซื้อขาย</h2><span class="small muted">ซื้อขายในแอปโบรกเกอร์ก่อน แล้วกรอกตัวเลขจริงจากหน้ารายการคำสั่ง</span></div>
+  <div class="panel-body">
+    <form method="post" action="/me/trade" class="tform" id="tradeForm">
+      <fieldset class="seg" aria-label="ประเภท">
+        <label><input type="radio" name="side" value="BUY" checked><span>ซื้อ</span></label>
+        <label><input type="radio" name="side" value="SELL"><span>ขาย</span></label>
+      </fieldset>
+      <label>หุ้น<input name="symbol" list="symList" required autocomplete="off" placeholder="เช่น SPUS" pattern="[A-Za-z0-9.\-]{1,15}"></label>
+      <label>จำนวนหุ้น<input name="qty" inputmode="decimal" required placeholder="0.0000"></label>
+      <label>ราคาต่อหุ้น (USD)<input name="price" inputmode="decimal" required placeholder="0.00"></label>
+      <label>ค่าธรรมเนียม (USD)<input name="fee" inputmode="decimal" value="0"></label>
+      <label>วันที่<input name="date" type="date" value="<%= d.today %>" required></label>
+      <button type="submit" class="btn">บันทึก</button>
+      <datalist id="symList"><% d.symbols.forEach(s => { %><option value="<%= s %>"><% }) %></datalist>
+    </form>
+    <p class="small muted" id="tradeHint" style="margin:8px 0 0">ระบบจะคิดต้นทุนเฉลี่ยให้เอง ถ้าขายหมด หุ้นตัวนั้นจะหายจากพอร์ต · ระบบไม่ส่งคำสั่งไปที่โบรกเกอร์</p>
+  </div>
+</section>
+
 <section class="panel">
   <div class="panel-head"><h2>หุ้นที่ถือ (<%= d.holdings.length %>)</h2>
-    <% if (d.estimated) { %><span class="small muted">* จำนวนหุ้นประมาณจากมูลค่า ใส่จำนวนจริงเพื่อความแม่นยำ</span><% } %></div>
+    <% if (d.estimated) { %><span class="small muted">* จำนวนหุ้นประมาณจากมูลค่า กด "แก้" เพื่อใส่จำนวนจริง</span><% } %></div>
   <div class="tbl-wrap">
     <table class="holdings">
       <thead><tr><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">มูลค่า (USD)</th><th class="num">สัดส่วน</th>
-        <th class="num">ต้นทุน</th><th class="num">กำไร</th><th class="num">วันนี้</th><th>ชะรีอะฮ์</th><th class="num">หนี้/มูลค่าตลาด</th></tr></thead>
+        <th class="num">ต้นทุน</th><th class="num">กำไร</th><th class="num">วันนี้</th><th>ชะรีอะฮ์</th><th class="num">หนี้/มูลค่าตลาด</th><th></th></tr></thead>
       <tbody>
-        <% d.holdings.forEach(h => { %>
+        <% d.holdings.forEach((h, i) => { %>
         <tr>
           <td><div class="sec"><span class="av" style="background:<%= h.avatar %>"><%= h.symbol[0] %></span><b><%= h.symbol %></b></div></td>
-          <td class="num"><%= Number(h.qty).toFixed(4) %><%= h.qty_estimated ? "*" : "" %></td>
+          <td class="num"><%= q4(h.qty) %><%= h.estimated ? "*" : "" %></td>
           <td class="num"><%= fmt.money(h.price) %></td>
           <td class="num"><%= fmt.money(h.value) %></td>
           <td class="num"><span class="wcell"><%= fmt.ratio(h.weight) %><span class="wbar" style="width:<%= Math.max(4, h.weight * 90).toFixed(0) %>px"></span></span></td>
@@ -75,13 +98,62 @@
           <td class="num"><span class="pill <%= fmt.cls(h.pnlPct) %>"><%= fmt.pct(h.pnlPct) %></span></td>
           <td class="num <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></td>
           <td><span class="status <%= h.status %>" title="<%= h.reasons || '' %>"><%= st[h.status] || h.status %></span></td>
-          <td class="num"><%= h.status === "FUND" ? "–" : fmt.ratio(h.debt_ratio) %></td>
-        </tr><% }) %>
+          <td class="num"><%= h.isFund ? "–" : fmt.ratio(h.debt_ratio) %></td>
+          <td class="num"><button type="button" class="linkbtn" aria-expanded="false" aria-controls="edit<%= i %>" data-edit="edit<%= i %>">แก้</button></td>
+        </tr>
+        <tr class="editrow" id="edit<%= i %>" hidden><td colspan="11">
+          <form method="post" action="/me/holding" class="tform compact">
+            <input type="hidden" name="symbol" value="<%= h.symbol %>">
+            <span class="small">แก้ยอด <b><%= h.symbol %></b> ให้ตรงกับแอป</span>
+            <label>จำนวนหุ้นทั้งหมด<input name="qty" inputmode="decimal" value="<%= h.qty %>" required></label>
+            <label>ต้นทุนรวม (USD)<input name="cost_usd" inputmode="decimal" value="<%= Number(h.cost_usd).toFixed(2) %>" required></label>
+            <button type="submit" class="btn">บันทึก</button>
+            <span class="small muted">ใส่จำนวน 0 เพื่อลบออกจากพอร์ต · ใช้แก้ตัวเลข ไม่ถูกนับเป็นการซื้อขาย</span>
+          </form>
+        </td></tr>
+        <% }) %>
+        <% if (!d.holdings.length) { %><tr><td colspan="11" class="muted">ยังไม่มีหุ้นในพอร์ต บันทึกการซื้อด้านบนได้เลย</td></tr><% } %>
       </tbody>
     </table>
   </div>
 </section>
-<p class="small muted" style="margin-top:14px">เส้นคาดการณ์เป็นสมมติฐาน ไม่ใช่การพยากรณ์ ตลาดอาจขึ้นหรือลงต่างจากนี้มาก และค่าเงินบาทมีผลต่อมูลค่าในหน่วยบาท · ไม่ใช่คำแนะนำการลงทุน</p>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h2>ประวัติการซื้อขาย</h2><span class="small muted">30 รายการล่าสุด</span></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>วันที่</th><th>รายการ</th><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">ยอดเงิน (USD)</th><th class="num">กำไรที่ขาย</th></tr></thead>
+        <tbody>
+          <% d.trades.forEach(t => { %><tr>
+            <td><%= fmt.thDate(t.date) %></td>
+            <td><span class="status <%= t.side === 'BUY' ? 'COMPLIANT' : 'NOT_COMPLIANT' %>"><%= t.side === "BUY" ? "ซื้อ" : "ขาย" %></span></td>
+            <td><b><%= t.symbol %></b></td>
+            <td class="num"><%= q4(t.qty) %></td>
+            <td class="num"><%= fmt.money(t.price_usd) %></td>
+            <td class="num"><%= fmt.money(t.qty * t.price_usd + (t.side === "BUY" ? 1 : -1) * t.fee_usd) %></td>
+            <td class="num <%= fmt.cls(t.realized_usd) %>"><%= t.realized_usd == null ? "–" : fmt.signed(t.realized_usd) %></td>
+          </tr><% }) %>
+          <% if (!d.trades.length) { %><tr><td colspan="7" class="muted">ยังไม่มีรายการ</td></tr><% } %>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>ตั้งค่าเป้าหมาย</h2></div>
+    <div class="panel-body">
+      <form method="post" action="/me/settings" class="tform stack">
+        <label>เป้าหมายมูลค่าพอร์ต (บาท)<input name="goal_thb" inputmode="numeric" value="<%= d.settings.goal_thb %>" required></label>
+        <label>DCA ต่อเดือน (บาท)<input name="dca_thb" inputmode="numeric" value="<%= d.settings.dca_thb %>" required></label>
+        <label>ETF ที่ DCA เข้า
+          <select name="dca_target"><% d.settings.funds.forEach(f => { %><option <%= f === d.settings.dca_target ? "selected" : "" %>><%= f %></option><% }) %></select></label>
+        <button type="submit" class="btn">บันทึกการตั้งค่า</button>
+      </form>
+    </div>
+  </section>
+</div>
+
+<p class="small muted" style="margin-top:14px">เส้นคาดการณ์เป็นสมมติฐาน ไม่ใช่การพยากรณ์ ตลาดอาจขึ้นหรือลงต่างจากนี้มาก และค่าเงินบาทมีผลต่อมูลค่าในหน่วยบาท · ผลคัดกรองชะรีอะฮ์อัปเดตทุกเช้าวันทำการ · ไม่ใช่คำแนะนำการลงทุน</p>
 
 <script>
 (function () {
@@ -102,6 +174,27 @@
       scales: { x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 14, color: "#9aa1ad" } },
                 y: { grid: { color: "#f0f1f4" }, ticks: { color: "#9aa1ad", callback: (v) => (v / 1000).toLocaleString("en-US") + "k" } } },
     },
+  });
+
+  const f = document.getElementById("tradeForm");
+  document.querySelectorAll("[data-prefill]").forEach((b) => b.addEventListener("click", () => {
+    const p = JSON.parse(b.dataset.prefill);
+    f.querySelector(`input[name=side][value=${p.side}]`).checked = true;
+    f.symbol.value = p.symbol || "";
+    f.qty.value = p.qty != null ? p.qty : "";
+    f.price.value = "";
+    document.getElementById("trade").scrollIntoView({ behavior: "smooth", block: "start" });
+    (p.qty != null ? f.price : f.qty).focus({ preventScroll: true });
+  }));
+  document.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
+    const row = document.getElementById(b.dataset.edit);
+    row.hidden = !row.hidden;
+    b.setAttribute("aria-expanded", String(!row.hidden));
+    if (!row.hidden) row.querySelector("input[name=qty]").focus();
+  }));
+  f.addEventListener("submit", (e) => {
+    const side = f.side.value === "SELL" ? "ขาย" : "ซื้อ";
+    if (!confirm(`ยืนยัน${side} ${f.symbol.value.toUpperCase()} ${f.qty.value} หุ้น ราคา ${f.price.value} USD?`)) e.preventDefault();
   });
 })();
 </script>
