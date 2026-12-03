@@ -216,7 +216,7 @@ async function portfolio(m, { withDetail = false } = {}) {
   const base = {
     ...M, meta: mt, init, total, benchTotal, ret: total / init - 1, benchRet: benchTotal / init - 1,
     dayAbs, dayPct: prevInvested ? dayAbs / (mt.cash + prevInvested) : null, cash: mt.cash, invested,
-    holdings, series, hasIndex: idxVals.some((x) => x != null),
+    holdings, series, hasIndex: idxVals.some((x) => x != null), hasSpark: holdings.some((h) => h.spark),
     indexQuote: live[M.index] || null,
     maxdd: maxDrawdown(eqRows.map((r) => r.total)), benchMaxdd: maxDrawdown(eqRows.map((r) => r.benchmark)),
     asof: eqRows.length ? eqRows[eqRows.length - 1].date : null,
@@ -243,7 +243,7 @@ async function portfolio(m, { withDetail = false } = {}) {
     screening.rows.forEach((r) => (screening.counts[r.status] = (screening.counts[r.status] || 0) + 1));
   }
   const rebalances = (await pool.query(
-    `SELECT month, date, targets FROM "${m}".rebalances ORDER BY month DESC LIMIT 12`)).rows
+    `SELECT month, date, targets FROM "${m}".rebalances ORDER BY month DESC LIMIT 6`)).rows
     .map((r) => ({ ...r, targets: Object.keys(JSON.parse(r.targets || "{}")).length }));
   return { ...base, trades: trades.slice(-100).reverse(), rejected, dividends, screening, rebalances };
 }

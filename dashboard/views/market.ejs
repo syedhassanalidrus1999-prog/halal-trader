@@ -69,84 +69,95 @@
   <div class="panel-body"><div class="chart-box"><canvas id="cmp" role="img" aria-label="กราฟผลตอบแทนเทียบ benchmark และดัชนี"></canvas></div></div>
 </section>
 
-<div class="grid-2">
-  <section class="panel" id="holdings" style="margin-bottom:0">
-    <div class="panel-head"><h2>หุ้นที่ถือ (<%= d.holdings.length %>)</h2><span class="small muted">กดหัวคอลัมน์เพื่อเรียง</span></div>
-    <div class="tbl-wrap scroll">
-      <table id="htable">
-        <thead><tr>
-          <th class="sortable" data-type="text">หุ้น</th>
-          <th>30 วัน</th>
-          <th class="sortable num">ราคา</th>
-          <th class="sortable num">วันนี้</th>
-          <th class="sortable num">ตั้งแต่ซื้อ</th>
-          <th class="sortable num" aria-sort="descending">มูลค่า</th>
-        </tr></thead>
-        <tbody>
-        <% const maxW = Math.max(...d.holdings.map(h => h.weight || 0), 0.0001); %>
-        <% d.holdings.forEach(h => { %>
-          <tr>
-            <td data-v="<%= h.symbol %>"><div class="sec"><span class="av" style="background:<%= h.avatar %>"><%= h.label.slice(0, 1) %></span>
-              <span><b><%= h.label %></b><i><%= h.name || (d.key === 'th' ? 'SET' : 'US') %></i></span></div></td>
-            <td><%- h.spark || '<span class="muted small">–</span>' %></td>
-            <td class="num" data-v="<%= h.price ?? '' %>"><%= fmt.money(h.price) %></td>
-            <td class="num" data-v="<%= h.dayPct ?? '' %>"><span class="chg <%= fmt.cls(h.dayChange) %>"><%= fmt.signed(h.dayChange) %></span><span class="pill <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></span></td>
-            <td class="num" data-v="<%= h.pnlPct ?? '' %>" title="ต้นทุนเฉลี่ย <%= fmt.money(h.avgCost) %> กำไร/ขาดทุน <%= fmt.signed(h.pnl) %>"><span class="pill <%= fmt.cls(h.pnlPct) %>"><%= fmt.pct(h.pnlPct) %></span></td>
-            <td class="num" data-v="<%= h.value ?? '' %>"><%= fmt.money(h.value) %><div class="small muted"><%= fmt.ratio(h.weight) %><span class="wbar" style="width:<%= Math.round(36 * (h.weight || 0) / maxW) %>px"></span></div></td>
-          </tr>
+<!-- movers + heatmap side by side -->
+<div class="grid-eq">
+  <section class="panel">
+    <div class="panel-head"><h2>เคลื่อนไหวมากสุดวันนี้</h2></div>
+    <div class="panel-body">
+      <% if (!d.gainers.length && !d.losers.length) { %><p class="muted small">ยังไม่มีข้อมูลการเปลี่ยนแปลงวันนี้</p><% } else { %>
+      <div class="movers">
+        <% [["ขึ้น", d.gainers], ["ลง", d.losers]].forEach(([title, list]) => { %>
+          <div>
+            <div class="sub-h"><%= title %></div>
+            <% if (!list.length) { %><p class="muted small">ไม่มี</p><% } %>
+            <% list.forEach(h => { %>
+              <div class="mover">
+                <span class="av" style="background:<%= h.avatar %>"><%= h.label.slice(0, 1) %></span>
+                <span class="m-name"><b><%= h.label %></b><span class="small muted"><%= fmt.money(h.price) %></span></span>
+                <span class="pill <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></span>
+              </div>
+            <% }) %>
+          </div>
         <% }) %>
-        </tbody>
-      </table>
+      </div>
+      <% } %>
     </div>
   </section>
 
-  <div>
-    <section class="panel" style="margin-top:14px">
-      <div class="panel-head"><h2>เคลื่อนไหวมากสุดวันนี้</h2></div>
-      <div class="panel-body">
-        <% if (!d.gainers.length && !d.losers.length) { %><p class="muted small">ยังไม่มีข้อมูลการเปลี่ยนแปลงวันนี้</p><% } %>
-        <% [["ขึ้น", d.gainers], ["ลง", d.losers]].forEach(([title, list]) => { if (!list.length) return; %>
-          <div class="sub-h"><%= title %></div>
-          <% list.forEach(h => { %>
-            <div class="mover">
-              <span class="av" style="background:<%= h.avatar %>"><%= h.label.slice(0, 1) %></span>
-              <span><b><%= h.label %></b><div class="small muted"><%= fmt.money(h.price) %></div></span>
-              <%- h.spark %>
-              <span class="pill <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></span>
-            </div>
-          <% }) %>
+  <section class="panel">
+    <div class="panel-head">
+      <h2>แผนที่พอร์ต</h2>
+      <div class="toggle" id="heat-toggle" role="group" aria-label="สีของแผนที่">
+        <button type="button" data-mode="day" aria-pressed="true">วันนี้</button>
+        <button type="button" data-mode="pnl" aria-pressed="false">ตั้งแต่ซื้อ</button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="heat <%= d.holdings.length <= 10 ? 'few' : '' %>" id="heat">
+        <% d.holdings.forEach(h => { %>
+          <div class="tile <%= h.dayDark ? 'dark' : '' %>" style="--w:<%= Math.max(1, Math.round((h.weight || 0) * 1000)) %>;background:<%= h.dayColor %>"
+               data-day-color="<%= h.dayColor %>" data-pnl-color="<%= h.pnlColor %>" data-day-dark="<%= h.dayDark ? 1 : 0 %>" data-pnl-dark="<%= h.pnlDark ? 1 : 0 %>"
+               data-day="<%= fmt.pct(h.dayPct) %>" data-pnl="<%= fmt.pct(h.pnlPct) %>" title="<%= h.label %><%= h.name ? ' ' + h.name : '' %>: วันนี้ <%= fmt.pct(h.dayPct) %>, ตั้งแต่ซื้อ <%= fmt.pct(h.pnlPct) %>">
+            <span class="t-sym"><%= h.label %></span><span class="t-chg"><%= fmt.pct(h.dayPct) %></span>
+          </div>
         <% }) %>
       </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>แผนที่พอร์ต</h2>
-        <div class="toggle" id="heat-toggle" role="group" aria-label="สีของแผนที่">
-          <button type="button" data-mode="day" aria-pressed="true">วันนี้</button>
-          <button type="button" data-mode="pnl" aria-pressed="false">ตั้งแต่ซื้อ</button>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="heat <%= d.holdings.length <= 10 ? 'few' : '' %>" id="heat">
-          <% d.holdings.forEach(h => { %>
-            <div class="tile <%= h.dayDark ? 'dark' : '' %>" style="--w:<%= Math.max(1, Math.round((h.weight || 0) * 1000)) %>;background:<%= h.dayColor %>"
-                 data-day-color="<%= h.dayColor %>" data-pnl-color="<%= h.pnlColor %>" data-day-dark="<%= h.dayDark ? 1 : 0 %>" data-pnl-dark="<%= h.pnlDark ? 1 : 0 %>"
-                 data-day="<%= fmt.pct(h.dayPct) %>" data-pnl="<%= fmt.pct(h.pnlPct) %>" title="<%= h.label %>: วันนี้ <%= fmt.pct(h.dayPct) %>, ตั้งแต่ซื้อ <%= fmt.pct(h.pnlPct) %>">
-              <span class="t-sym"><%= h.label %></span><span class="t-chg"><%= fmt.pct(h.dayPct) %></span>
-            </div>
-          <% }) %>
-        </div>
-      </div>
-    </section>
-  </div>
+    </div>
+  </section>
 </div>
+
+<!-- holdings: full width so every column fits -->
+<section class="panel" id="holdings">
+  <div class="panel-head"><h2>หุ้นที่ถือ (<%= d.holdings.length %>)</h2><span class="small muted">กดหัวคอลัมน์เพื่อเรียง ต้นทุนรวมค่าธรรมเนียมแล้ว</span></div>
+  <div class="tbl-wrap scroll">
+    <table id="htable" class="holdings">
+      <thead><tr>
+        <th class="sortable" data-type="text">หุ้น</th>
+        <% if (d.hasSpark) { %><th class="col-spark">30 วัน</th><% } %>
+        <th class="sortable num">ราคา</th>
+        <th class="sortable num">วันนี้</th>
+        <th class="sortable num col-avg">ต้นทุนเฉลี่ย</th>
+        <th class="sortable num col-pnl">กำไร/ขาดทุน</th>
+        <th class="sortable num">ตั้งแต่ซื้อ</th>
+        <th class="sortable num" aria-sort="descending">มูลค่า</th>
+        <th class="sortable num">สัดส่วน</th>
+      </tr></thead>
+      <tbody>
+      <% const maxW = Math.max(...d.holdings.map(h => h.weight || 0), 0.0001); %>
+      <% d.holdings.forEach(h => { %>
+        <tr>
+          <td data-v="<%= h.symbol %>"><div class="sec"><span class="av" style="background:<%= h.avatar %>"><%= h.label.slice(0, 1) %></span>
+            <span><b><%= h.label %></b><i><%= h.name || (d.key === 'th' ? 'SET' : 'US') %></i></span></div></td>
+          <% if (d.hasSpark) { %><td class="col-spark"><%- h.spark || '' %></td><% } %>
+          <td class="num" data-v="<%= h.price ?? '' %>"><%= fmt.money(h.price) %></td>
+          <td class="num" data-v="<%= h.dayPct ?? '' %>"><span class="chg <%= fmt.cls(h.dayChange) %>"><%= fmt.signed(h.dayChange) %></span><span class="pill <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></span></td>
+          <td class="num col-avg" data-v="<%= h.avgCost ?? '' %>"><%= fmt.money(h.avgCost) %></td>
+          <td class="num col-pnl <%= fmt.cls(h.pnl) %>" data-v="<%= h.pnl ?? '' %>" title="ต้นทุนเฉลี่ย <%= fmt.money(h.avgCost) %>"><%= fmt.signed(h.pnl) %></td>
+          <td class="num" data-v="<%= h.pnlPct ?? '' %>"><span class="pill <%= fmt.cls(h.pnlPct) %>"><%= fmt.pct(h.pnlPct) %></span></td>
+          <td class="num" data-v="<%= h.value ?? '' %>"><%= fmt.money(h.value) %></td>
+          <td class="num" data-v="<%= h.weight ?? '' %>"><span class="wcell"><%= fmt.ratio(h.weight) %><span class="wbar" style="width:<%= Math.max(2, Math.round(48 * (h.weight || 0) / maxW)) %>px"></span></span></td>
+        </tr>
+      <% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
 
 <div class="grid-eq" id="activity">
   <section class="panel">
     <div class="panel-head"><h2>การซื้อขายล่าสุด</h2></div>
     <div class="tbl-wrap scroll" style="max-height:420px"><table>
-      <thead><tr><th>วันที่</th><th></th><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">ค่าธรรมเนียม</th></tr></thead>
+      <thead><tr><th>วันที่</th><th></th><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">ค่าธรรม<wbr>เนียม</th></tr></thead>
       <tbody>
       <% d.trades.forEach(t => { %>
         <tr><td><%= t.date %></td><td><span class="side-tag <%= t.side %>"><%= t.side === 'BUY' ? 'ซื้อ' : 'ขาย' %></span></td><td><%= t.symbol.replace('.BK', '') %></td>
