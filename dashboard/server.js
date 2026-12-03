@@ -10,8 +10,15 @@ const quotes = require("./quotes");
 const MARKETS = {
   th: { key: "th", name: "หุ้นไทย", short: "TH", currency: "THB", qtyDigits: 0, tz: "Asia/Bangkok",
         strategy: "Momentum 5 ตัว (12 เดือน) พร้อม buffer", index: "^SET.BK", indexName: "SET Index" },
+  thdca: { key: "thdca", name: "หุ้นไทย DCA", short: "TH", currency: "THB", qtyDigits: 0, tz: "Asia/Bangkok",
+        strategy: "Momentum 5 ตัว เริ่ม 100,000 บาท เติมเดือนละ 2,000 บาท", index: "^SET.BK", indexName: "SET Index", dca: true, dcaAmount: 2000 },
   us: { key: "us", name: "หุ้นสหรัฐฯ", short: "US", currency: "USD", qtyDigits: 2, tz: "America/New_York",
         strategy: "ถือหุ้นฮะลาลทุกตัวเท่ากัน พร้อม band 0.3%", index: "^GSPC", indexName: "S&P 500" },
+  usdca: { key: "usdca", name: "หุ้นสหรัฐฯ DCA", short: "US", currency: "USD", qtyDigits: 2, tz: "America/New_York",
+        strategy: "ถือหุ้นฮะลาลทุกตัวเท่ากัน เริ่ม 3,000 USD เติมเดือนละ 60 USD", index: "^GSPC", indexName: "S&P 500", dca: true, dcaAmount: 60 },
+  etfdca: { key: "etfdca", name: "ETF ฮะลาล DCA", short: "ETF", currency: "USD", qtyDigits: 2, tz: "America/New_York",
+        strategy: "DCA เข้า ETF ฮะลาลตัวเดียว เงินเท่าพอร์ตสหรัฐฯ DCA", index: "^GSPC", indexName: "S&P 500", dca: true, dcaAmount: 60, fund: true,
+        compareWith: "usdca", benchLabel: "ระบบเลือกหุ้นเอง (US DCA)", benchShort: "ระบบ US DCA" },
 };
 const WATCH = [
   { symbol: "^SET.BK", name: "SET Index", note: "ดัชนีตลาดหุ้นไทย" },
@@ -127,6 +134,20 @@ function alignIndex(dates, rows) {
     return last;
   });
 }
+// Time-weighted value index: removes the effect of deposits, so returns measure the strategy, not the saving.
+// rows: [{s, b, c}] where c = total money put in so far. Returns [{s, b}] starting at 1.
+function timeWeighted(rows) {
+  const out = [];
+  rows.forEach((r, k) => {
+    if (k === 0) return out.push({ s: 1, b: 1 });
+    const p = rows[k - 1], dep = (r.c ?? p.c ?? 0) - (p.c ?? 0), o = out[k - 1];
+    out.push({
+      s: p.s > 0 ? o.s * ((r.s - dep) / p.s) : o.s,
+      b: p.b > 0 ? o.b * ((r.b - dep) / p.b) : o.b,
+    });
+  });
+  return out;
+}
 function addDays(iso, n) {
   const d = new Date(iso + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() + n);
@@ -141,7 +162,11 @@ async function portfolio(m, { withDetail = false } = {}) {
   const M = MARKETS[m];
   const init = mt.initial_cash;
 
-  const eqRows = (await pool.query(`SELECT date, total, benchmark FROM "${m}".equity ORDER BY date`)).rows;
+  const hasContrib = (await pool.query(
+    "SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name='equity' AND column_name='contrib'", [m])).rowCount > 0;
+  const eqRows = (await pool.query(
+    `SELECT date, total, benchmark${hasContrib ? ", contrib" : ""} FROM "${m}".equity ORDER BY date`)).rows;
+  const contrib = mt.contrib ?? init;
   const holdRows = (await pool.query(`SELECT book, symbol, qty FROM "${m}".holdings`)).rows;
   const strat = holdRows.filter((r) => r.book === "strategy");
   const bench = holdRows.filter((r) => r.book === "benchmark");
@@ -198,15 +223,18 @@ async function portfolio(m, { withDetail = false } = {}) {
   const benchTotal = (mt.bench_cash ?? 0) + bench.reduce((a, r) => a + r.qty * (priceOf(r.symbol) ?? 0), 0);
 
   // time series: stored daily equity + today's live point, with the market index aligned by date
-  const series = eqRows.map((r) => ({ d: r.date, s: r.total, b: r.benchmark }));
+  const series = eqRows.map((r) => ({ d: r.date, s: r.total, b: r.benchmark, c: r.contrib ?? init }));
   const liveCount = holdings.filter((h) => h.live).length;
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: M.tz });
-  if (liveCount && (!series.length || series[series.length - 1].d < today)) series.push({ d: today, s: total, b: benchTotal, live: true });
+  if (liveCount && (!series.length || series[series.length - 1].d < today)) series.push({ d: today, s: total, b: benchTotal, c: contrib, live: true });
   const from = series.length ? addDays(series[0].d, -7) : today;
   const idxRows = await quotes.getHistory(M.index, from);
   const idxVals = alignIndex(series.map((p) => p.d), idxRows);
   if (live[M.index]?.price != null && series.length && series[series.length - 1].live) idxVals[idxVals.length - 1] = live[M.index].price;
   series.forEach((p, i) => (p.i = idxVals[i]));
+  const tw = timeWeighted(series);
+  series.forEach((p, i) => { p.s = tw[i].s; p.b = tw[i].b; delete p.c; });
+  const twLast = tw.length ? tw[tw.length - 1] : { s: total / contrib, b: benchTotal / contrib };
 
   const quoteTimes = Object.values(live).map((q) => q.time).filter(Boolean);
   const dayAbs = invested - prevInvested;
@@ -214,16 +242,33 @@ async function portfolio(m, { withDetail = false } = {}) {
     `SELECT COALESCE(SUM(purification_amount),0) AS v FROM "${m}".dividends WHERE book='strategy' AND donated=0`)).rows[0].v;
 
   const base = {
-    ...M, meta: mt, init, total, benchTotal, ret: total / init - 1, benchRet: benchTotal / init - 1,
+    ...M, meta: mt, init, total, benchTotal, contrib, profit: total - contrib,
+    ret: twLast.s - 1, benchRet: twLast.b - 1,
     dayAbs, dayPct: prevInvested ? dayAbs / (mt.cash + prevInvested) : null, cash: mt.cash, invested,
     holdings, series, hasIndex: idxVals.some((x) => x != null), hasSpark: holdings.some((h) => h.spark),
     indexQuote: live[M.index] || null,
-    maxdd: maxDrawdown(eqRows.map((r) => r.total)), benchMaxdd: maxDrawdown(eqRows.map((r) => r.benchmark)),
+    maxdd: maxDrawdown(tw.map((x) => x.s)), benchMaxdd: maxDrawdown(tw.map((x) => x.b)),
     asof: eqRows.length ? eqRows[eqRows.length - 1].date : null,
     live: liveCount > 0, liveCount, quoteTime: quoteTimes.length ? new Date(Math.max(...quoteTimes)) : null,
     purification: Number(owed),
   };
-  base.lead = base.ret - base.benchRet;
+  if (M.compareWith) {
+    const other = await portfolio(M.compareWith);
+    if (other) {
+      const byDate = new Map(other.series.map((p) => [p.d, p.s]));
+      let last = null;
+      const aligned = series.map((p) => (byDate.has(p.d) ? (last = byDate.get(p.d)) : last));
+      const base0 = aligned.find((x) => x != null);
+      series.forEach((p, i) => (p.b = aligned[i] == null || !base0 ? null : aligned[i] / base0));
+      const lastB = [...series].reverse().find((p) => p.b != null);
+      base.benchRet = lastB ? lastB.b - 1 : other.ret;
+      base.benchMaxdd = maxDrawdown(series.map((p) => p.b).filter((x) => x != null));
+    } else {
+      series.forEach((p) => (p.b = null));
+      base.benchRet = null;
+    }
+  }
+  base.lead = base.benchRet == null ? null : base.ret - base.benchRet;
   const movers = holdings.filter((h) => h.dayPct != null).sort((a, b) => b.dayPct - a.dayPct);
   base.gainers = movers.filter((h) => h.dayPct > 0).slice(0, 3);
   base.losers = movers.filter((h) => h.dayPct < 0).reverse().slice(0, 3);
@@ -242,10 +287,12 @@ async function portfolio(m, { withDetail = false } = {}) {
        FROM "${m}".screenings WHERE date=$1 ORDER BY status, symbol`, [lastScreen])).rows;
     screening.rows.forEach((r) => (screening.counts[r.status] = (screening.counts[r.status] || 0) + 1));
   }
+  const deposits = (await tableExists(m, "deposits"))
+    ? (await pool.query(`SELECT month, date, amount FROM "${m}".deposits ORDER BY month DESC LIMIT 12`)).rows : [];
   const rebalances = (await pool.query(
     `SELECT month, date, targets FROM "${m}".rebalances ORDER BY month DESC LIMIT 6`)).rows
     .map((r) => ({ ...r, targets: Object.keys(JSON.parse(r.targets || "{}")).length }));
-  return { ...base, trades: trades.slice(-100).reverse(), rejected, dividends, screening, rebalances };
+  return { ...base, trades: trades.slice(-100).reverse(), rejected, dividends, screening, rebalances, deposits };
 }
 
 async function marketWatch() {
@@ -306,4 +353,4 @@ if (require.main === module) {
   const port = process.env.PORT || 3000;
   app.listen(port, () => console.log(`Dashboard on http://localhost:${port}`));
 }
-module.exports = { app, averageCosts, heatColor, sparkline, alignIndex };
+module.exports = { app, averageCosts, heatColor, sparkline, alignIndex, timeWeighted };

@@ -20,6 +20,8 @@
     <div class="muted small">มูลค่าพอร์ตตอนนี้</div>
     <div style="font-size:32px;font-weight:600;letter-spacing:-.01em;line-height:1.2"><%= fmt.money(d.total) %> <span class="muted" style="font-size:14px;font-weight:500"><%= d.currency %></span></div>
     <div class="<%= fmt.cls(d.dayAbs) %>" style="font-weight:500">วันนี้ <%= fmt.signed(d.dayAbs) %> (<%= fmt.pct(d.dayPct) %>)</div>
+    <% if (d.dca) { %><div class="small" style="margin-top:4px">เงินลงทุนรวม <b><%= fmt.money(d.contrib, 0) %></b>
+      <span style="margin-left:12px">กำไร/ขาดทุน <b class="<%= fmt.cls(d.profit) %>"><%= fmt.signed(d.profit) %></b></span></div><% } %>
   </div>
   <div class="livebar"><span class="dot <%= d.live ? '' : 'off' %>"></span><%= d.live
     ? `ราคาล่าสุด ${fmt.time(d.quoteTime)} น. ล่าช้าประมาณ 15 นาที`
@@ -35,10 +37,10 @@
     </div>
   </div>
   <div class="ccard" style="--bar:var(--s-bench)">
-    <h3>ซื้อแล้วถือ (benchmark)</h3>
+    <h3><%= d.benchLabel || "ซื้อแล้วถือ (benchmark)" %></h3>
     <div class="row">
       <div><div class="lbl" data-range-label="" <%- RL %>>ตั้งแต่เริ่ม</div><div class="val" data-range-ret="b">–</div></div>
-      <div><div class="lbl">เรา<%= d.lead >= 0 ? "นำ" : "ตาม" %></div><div class="val <%= fmt.cls(d.lead) %>"><%= fmt.pctAbs(d.lead) %></div></div>
+      <div><div class="lbl">เรา<%= d.lead == null ? "" : d.lead >= 0 ? "นำ" : "ตาม" %></div><div class="val <%= fmt.cls(d.lead) %>"><%= fmt.pctAbs(d.lead) %></div></div>
     </div>
   </div>
   <div class="ccard <%= d.hasIndex ? '' : 'dim' %>" style="--bar:var(--s-index)">
@@ -49,10 +51,10 @@
     </div>
   </div>
   <div class="ccard dim" style="--bar:var(--s-cash)">
-    <h3>เงินสดและชำระล้าง</h3>
+    <h3><%= d.dca ? "เงินสดรอลงทุน" : "เงินสดและชำระล้าง" %></h3>
     <div class="row">
       <div><div class="lbl">เงินสด</div><div class="val" style="color:var(--text)"><%= fmt.money(d.cash, 0) %></div></div>
-      <div><div class="lbl">ค้างบริจาค</div><div class="val" style="color:var(--text)"><%= fmt.money(d.purification) %></div></div>
+      <div><div class="lbl">ค้างบริจาค</div><div class="val" style="color:var(--text)"><%= d.fund ? "ดูรายงานกองทุน" : fmt.money(d.purification) %></div></div>
     </div>
   </div>
 </div>
@@ -61,7 +63,7 @@
   <div class="panel-head">
     <div class="legend">
       <span style="--c:var(--s-ours)">พอร์ตของเรา</span>
-      <span style="--c:var(--s-bench)">ซื้อแล้วถือ</span>
+      <span style="--c:var(--s-bench)"><%= d.benchShort || "ซื้อแล้วถือ" %></span>
       <% if (d.hasIndex) { %><span style="--c:var(--s-index)"><%= d.indexName %></span><% } %>
     </div>
     <span class="small muted">ขาดทุนหนักสุด เรา <%= fmt.pct(d.maxdd, 1) %> / benchmark <%= fmt.pct(d.benchMaxdd, 1) %></span>
@@ -198,6 +200,14 @@
         </tbody></table>
       <% } %>
 
+      <% if (d.dca) { %>
+      <h2 style="font-size:15px;margin:16px 0 6px">เงินเติม DCA</h2>
+      <% if (!d.deposits.length) { %><p class="muted small">ยังไม่มีการเติมเงิน ระบบจะเติม <%= fmt.money(d.dcaAmount, 0) %> <%= d.currency %> ในวันทำการแรกของเดือนถัดไป</p><% } else { %>
+        <table><thead><tr><th>เดือน</th><th>วันที่</th><th class="num">จำนวน</th></tr></thead><tbody>
+        <% d.deposits.forEach(v => { %><tr><td><%= v.month %></td><td><%= v.date %></td><td class="num"><%= fmt.money(v.amount, 0) %></td></tr><% }) %>
+        </tbody></table>
+      <% } %>
+      <% } %>
       <h2 style="font-size:15px;margin:16px 0 6px">การจัดพอร์ตรายเดือน</h2>
       <table><thead><tr><th>เดือน</th><th>วันที่</th><th class="num">จำนวนหุ้น</th></tr></thead><tbody>
         <% d.rebalances.forEach(r => { %><tr><td><%= r.month %></td><td><%= r.date %></td><td class="num"><%= r.targets %></td></tr><% }) %>
@@ -206,10 +216,11 @@
   </section>
 </div>
 
+<% if (d.dca) { %><p class="note">ผลตอบแทนเป็น % ในการ์ดและกราฟคิดแบบไม่นับเงินที่เติม (time-weighted) จึงวัดฝีมือของสูตรได้ตรง ส่วน "กำไร/ขาดทุน" ด้านบนคือมูลค่าพอร์ตลบเงินลงทุนรวม</p><% } %>
 <p class="note">เงินปลอม ราคาจริง ไม่ใช่คำแนะนำการลงทุน ราคาระหว่างวันและดัชนีมาจาก Yahoo Finance และอาจล่าช้า ถ้าดึงราคาไม่ได้ ระบบจะใช้ราคาปิดจากรอบรันล่าสุด</p>
 
 <script>
-  const cmp = HT.comparison("cmp", <%- JSON.stringify(d.series) %>, { indexName: <%- JSON.stringify(d.indexName) %> });
+  const cmp = HT.comparison("cmp", <%- JSON.stringify(d.series) %>, { indexName: <%- JSON.stringify(d.indexName) %>, benchName: <%- JSON.stringify(d.benchLabel || null) %> });
   HT.rangeSelector("range", (k) => cmp.apply(k), "ALL");
   HT.sortable("htable");
   HT.heatToggle("heat-toggle", "heat");

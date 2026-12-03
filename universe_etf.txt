@@ -1,0 +1,2 @@
+# One Shariah-screened ETF for the etfdca paper portfolio (e.g. SPUS, HLAL, MNZL)
+SPUS

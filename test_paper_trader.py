@@ -220,3 +220,130 @@ def test_price_history_backfill_then_incremental(store):
     held2 = set(store.holdings("strategy")) | set(store.holdings("benchmark"))
     assert store.count("prices") >= n1 + len(held & held2)
     assert store.scalar("SELECT COUNT(*) FROM (SELECT date, symbol FROM prices GROUP BY date, symbol HAVING COUNT(*) > 1) x") == 0
+
+
+# ---------------------------------------------------------------- DCA portfolio
+THDCA = PROFILES["thdca"]
+
+
+@pytest.fixture(params=BACKENDS)
+def dca_store(request, tmp_path):
+    s = _new_store(tmp_path, request.param, "thdca", "thdca", 100_000)
+    s.set("contrib", 100_000)
+    s.commit()
+    yield s
+    s.close()
+
+
+def _month_starts(md, start, n):
+    idx = md.close.index
+    out, last = [], idx[start - 1].month
+    for i in range(start, len(idx)):
+        if idx[i].month != last:
+            out.append(i + 1)
+            last = idx[i].month
+        if len(out) == n:
+            break
+    return out
+
+
+def test_dca_deposit_once_per_month_not_in_start_month(dca_store):
+    md = make_market(days=400)
+    daily_step(dca_store, upto(md, 300), SYMS, fake_screener(), profile=THDCA)
+    daily_step(dca_store, upto(md, 301), SYMS, fake_screener(), profile=THDCA)
+    start_deposits = dca_store.count("deposits")
+    nxt = _month_starts(md, 301, 2)
+    for n in nxt:
+        daily_step(dca_store, upto(md, n), SYMS, fake_screener(), profile=THDCA)
+        daily_step(dca_store, upto(md, n), SYMS, fake_screener(), profile=THDCA)      # rerun same day
+    assert start_deposits == 0
+    assert dca_store.count("deposits") == 2
+    assert dca_store.get("contrib") == pytest.approx(104_000)
+    row = dca_store.query("SELECT contrib FROM equity ORDER BY date DESC LIMIT 1")[0]
+    assert row[0] == pytest.approx(104_000)
+
+
+def test_dca_cash_gets_invested_and_rules_hold(dca_store):
+    md = make_market(days=420)
+    daily_step(dca_store, upto(md, 300), SYMS, fake_screener(), profile=THDCA)
+    for n in _month_starts(md, 300, 4):
+        rep = daily_step(dca_store, upto(md, n), SYMS, fake_screener(), profile=THDCA)
+        assert rep.rejected == []
+        assert dca_store.get("cash") >= 0 and dca_store.get("bench_cash") >= 0
+    # no guard rejections and no same-day sell-then-buy-back of a stock
+    assert dca_store.count("rejected") == 0
+    rows = dca_store.query("SELECT date, symbol, side FROM trades")
+    by_day = {}
+    for d, s, side in rows:
+        by_day.setdefault((d, s), set()).add(side)
+    assert not any(v == {"BUY", "SELL"} for v in by_day.values())
+    assert all(float(q).is_integer() for q in dca_store.holdings("strategy").values())     # whole shares (odd lots)
+    # money gets invested: cash stays near the 3% reserve plus at most a few shares
+    assert dca_store.get("cash") <= rep.total * 0.05
+
+
+def test_cli_run_two_portfolios_share_one_download(tmp_path, monkeypatch):
+    import paper_trader as pt
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    (tmp_path / "universe_thai.txt").write_text("\n".join(SYMS))
+    calls = {"fetch": 0, "screen": 0}
+
+    def fetch(syms):
+        calls["fetch"] += 1
+        return make_market()
+
+    def scr(universe):
+        calls["screen"] += 1
+        return fake_screener()(universe)
+    monkeypatch.setattr(pt, "fetch_market", fetch)
+    monkeypatch.setattr(pt, "screen_live", scr)
+    assert pt_main(["run", "--market", "th,thdca", "--auto-init"]) == 0
+    assert calls == {"fetch": 1, "screen": 1}
+    assert Store("paper_thdca.db").get("initial_cash") == 100_000
+    assert Store("paper.db").get("initial_cash") == 1_000_000
+    with pytest.raises(SystemExit):
+        pt_main(["status", "--market", "th,thdca"])          # lists only for run
+
+
+def test_old_database_gets_contrib_column(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE equity (date TEXT PRIMARY KEY, cash REAL, holdings_value REAL, total REAL, benchmark REAL)")
+    c.commit(); c.close()
+    s = Store(str(p))
+    assert "contrib" in s._columns("equity")
+
+
+def test_us_dca_fractional_and_invested(tmp_path):
+    s = _new_store(tmp_path, "sqlite", "usdca", "usdca", 3_000)
+    s.set("contrib", 3_000); s.commit()
+    prof = PROFILES["usdca"]
+    md = make_market(days=420)
+    daily_step(s, upto(md, 300), SYMS, fake_screener(bad={"DOWN"}), profile=prof)
+    for n in _month_starts(md, 300, 3):
+        rep = daily_step(s, upto(md, n), SYMS, fake_screener(bad={"DOWN"}), profile=prof)
+        assert rep.rejected == []
+    assert s.count("deposits") == 3 and s.get("contrib") == pytest.approx(3_180)
+    assert set(s.holdings("strategy")) == set(SYMS) - {"DOWN"}
+    assert s.get("cash") <= rep.total * 0.05
+    assert s.get("cash") >= 0 and s.get("bench_cash") >= 0
+
+
+def test_etf_dca_holds_only_the_fund(tmp_path):
+    s = _new_store(tmp_path, "sqlite", "etfdca", "etfdca", 3_000)
+    s.set("contrib", 3_000); s.commit()
+    prof = PROFILES["etfdca"]
+    md = make_market(days=420)
+    etf = MarketData(md.close[["UP3"]].rename(columns={"UP3": "SPUS"}), md.adj[["UP3"]].rename(columns={"UP3": "SPUS"}),
+                     md.dividends[["UP3"]].rename(columns={"UP3": "SPUS"}))
+    def never_called(_):
+        raise AssertionError("stock screener must not run for an ETF portfolio")
+    daily_step(s, upto(etf, 300), ["SPUS"], never_called, profile=prof)
+    for n in _month_starts(etf, 300, 3):
+        rep = daily_step(s, upto(etf, n), ["SPUS"], never_called, profile=prof)
+        assert rep.rejected == []
+    assert set(s.holdings("strategy")) == {"SPUS"}
+    assert s.get("contrib") == pytest.approx(3_180)
+    assert s.get("cash") <= rep.total * 0.03

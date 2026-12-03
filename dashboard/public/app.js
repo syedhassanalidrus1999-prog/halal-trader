@@ -35,7 +35,7 @@
       const dates = series.map((p) => p.d);
       const sets = [
         { key: "s", label: "พอร์ตของเรา", color: "#0f7b5f", width: 2.2 },
-        { key: "b", label: "ซื้อแล้วถือ (benchmark)", color: "#e0a43a", width: 1.8 },
+        { key: "b", label: opts.benchName || "ซื้อแล้วถือ (benchmark)", color: "#e0a43a", width: 1.8 },
         { key: "i", label: opts.indexName || "ดัชนีตลาด", color: "#5ab4e5", width: 1.8 },
       ].filter((s) => series.some((p) => p[s.key] != null));
       const chart = new Chart(document.getElementById(canvasId), {

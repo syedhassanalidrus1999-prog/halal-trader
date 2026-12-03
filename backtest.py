@@ -153,6 +153,9 @@ def target_weights(prices: pd.DataFrame, i: int, cfg: BTConfig,
     """Returns target weights, {} for all-cash, or None if not enough history yet.
     `held` = symbols currently owned (used by the momentum hold buffer)."""
     s = cfg.strategy
+    if s == "fund":   # hold a single (already Shariah-screened) fund or ETF
+        cols = [c for c in prices.columns if prices[c].iloc[: i].notna().any()]
+        return {cols[0]: cfg.invest_fraction} if cols else None
     if s == "momentum":
         sc = momentum_scores(prices, i, cfg)
         if sc.empty:
@@ -188,6 +191,8 @@ def target_weights(prices: pd.DataFrame, i: int, cfg: BTConfig,
 
 
 def _max_weight_for(cfg: BTConfig) -> float:
+    if cfg.strategy == "fund":
+        return cfg.invest_fraction
     if cfg.strategy in ("momentum", "lowvol", "random"):
         return cfg.invest_fraction / cfg.top_n
     return cfg.max_weight

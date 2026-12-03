@@ -30,7 +30,8 @@ TABLES: dict[str, tuple[list[tuple[str, str]], list[str]]] = {
                    ("net_amount", "REAL"), ("purification_rate", "REAL"), ("purification_amount", "REAL"),
                    ("donated", "INTEGER")], ["date", "book", "symbol"]),
     "equity": ([("date", "TEXT"), ("cash", "REAL"), ("holdings_value", "REAL"), ("total", "REAL"),
-                ("benchmark", "REAL")], ["date"]),
+                ("benchmark", "REAL"), ("contrib", "REAL")], ["date"]),
+    "deposits": ([("month", "TEXT"), ("date", "TEXT"), ("amount", "REAL")], ["month"]),
     "prices": ([("date", "TEXT"), ("symbol", "TEXT"), ("close", "REAL")], ["date", "symbol"]),
 }
 
@@ -74,7 +75,24 @@ class Store:
     def _create(self):
         for t in TABLES:
             self.execute(_ddl(t, self.pg))
+        self._add_missing_columns()
         self.commit()
+
+    def _columns(self, table: str) -> set[str]:
+        if self.pg:
+            rows = self.query("SELECT column_name FROM information_schema.columns "
+                              "WHERE table_schema=? AND table_name=?", (self.schema, table))
+            return {r[0] for r in rows}
+        return {r[1] for r in self.query(f"PRAGMA table_info({table})")}
+
+    def _add_missing_columns(self):
+        """Databases created by older versions get new columns added (e.g. equity.contrib)."""
+        for t, (cols, _) in TABLES.items():
+            have = self._columns(t)
+            for name, typ in cols:
+                if name not in have and typ != "SERIAL":
+                    t2 = "DOUBLE PRECISION" if (self.pg and typ == "REAL") else typ
+                    self.execute(f"ALTER TABLE {t} ADD COLUMN {name} {t2}")
 
     def _sql(self, sql: str) -> str:
         return sql.replace("?", "%s") if self.pg else sql
@@ -165,6 +183,9 @@ class Store:
             return {}
         rows = self.query("SELECT symbol, status, impermissible_ratio FROM screenings WHERE date=?", (r,))
         return {s: (st, date.fromisoformat(r), imp) for s, st, imp in rows}
+
+    def has_deposit(self, month: str) -> bool:
+        return self.scalar("SELECT 1 FROM deposits WHERE month=?", (month,)) is not None
 
     def has_rebalance(self, month: str) -> bool:
         return self.scalar("SELECT 1 FROM rebalances WHERE month=?", (month,)) is not None

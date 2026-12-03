@@ -24,10 +24,11 @@
             <div class="livebar"><span class="dot <%= s.live ? '' : 'off' %>"></span><%= s.live ? `${fmt.time(s.quoteTime)} น.` : fmt.thDate(s.asof) %></div>
           </div>
           <div class="big"><%= fmt.money(s.total) %><span class="cur"><%= s.currency %></span></div>
+          <% if (s.dca) { %><div class="small muted" style="margin:-4px 0 6px">เงินลงทุนรวม <%= fmt.money(s.contrib, 0) %> กำไร/ขาดทุน <b class="<%= fmt.cls(s.profit) %>"><%= fmt.signed(s.profit) %></b></div><% } %>
           <div class="pcard-row">
             <span>วันนี้ <span class="pill <%= fmt.cls(s.dayPct) %>"><%= fmt.pct(s.dayPct) %></span></span>
             <span><span data-range-label="<%= s.key %>" <%- RL %>>ตั้งแต่เริ่ม</span> <strong data-range-ret="<%= s.key %>s" class="val">–</strong></span>
-            <span>benchmark <strong data-range-ret="<%= s.key %>b" class="val">–</strong></span>
+            <span><%= s.benchShort || "benchmark" %> <strong data-range-ret="<%= s.key %>b" class="val">–</strong></span>
             <% if (s.hasIndex) { %><span><%= s.indexName %> <strong data-range-ret="<%= s.key %>i" class="val">–</strong></span><% } %>
           </div>
           <div class="chart-box"><canvas id="c_<%= s.key %>" role="img" aria-label="กราฟผลตอบแทน <%= s.name %>"></canvas></div>
@@ -78,7 +79,7 @@
 <script>
   const charts = [];
   <% items.filter(s => !s.empty).forEach(s => { %>
-    charts.push(HT.comparison("c_<%= s.key %>", <%- JSON.stringify(s.series) %>, { compact: true, scope: "<%= s.key %>", indexName: <%- JSON.stringify(s.indexName) %> }));
+    charts.push(HT.comparison("c_<%= s.key %>", <%- JSON.stringify(s.series) %>, { compact: true, scope: "<%= s.key %>", indexName: <%- JSON.stringify(s.indexName) %>, benchName: <%- JSON.stringify(s.benchLabel || null) %> }));
   <% }) %>
   HT.rangeSelector("range", (k) => charts.forEach((c) => c.apply(k)), "ALL");
 </script>

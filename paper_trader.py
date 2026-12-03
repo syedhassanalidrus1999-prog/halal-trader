@@ -45,10 +45,10 @@ from typing import Callable, Optional
 
 import pandas as pd
 
-from aaoifi_screener import ScreenResult, load_yfinance, read_symbol_file, screen
-from backtest import BTConfig, BTResult, _max_weight_for, _rebalance, target_weights
+from aaoifi_screener import ScreenResult, Status, load_yfinance, read_symbol_file, screen
+from backtest import BTConfig, BTResult, _execute, _max_weight_for, _rebalance, target_weights
 from storage import Store, default_target, is_postgres_url
-from trade_guard import GuardConfig, Portfolio, ScreenInfo
+from trade_guard import GuardConfig, Order, Portfolio, ScreenInfo
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,8 @@ class MarketProfile:
     currency: str
     default_cash: float
     qty_fmt: str
+    dca_amount: float = 0.0      # monthly deposit (0 = no DCA)
+    fund_note: str = ""          # for single-fund portfolios: whose Shariah screen the fund follows
 
 
 PROFILES = {
@@ -76,6 +78,32 @@ PROFILES = {
                      lot_size=0.01, commission=0.0010, slippage=0.0005),
         dividend_tax=0.15, universe="universe_us.txt", db="paper_us.db", currency="USD",
         default_cash=30_000, qty_fmt=",.2f"),
+    # Same Thai strategy, sized like a real small account: 100,000 THB start + 2,000 THB every month.
+    # Small accounts buy odd lots (1 share at a time on the SET odd-lot board): board lots of 100 shares
+    # are too lumpy here (100 shares of a 200-baht stock = 20% of the account). Odd lots trade at slightly
+    # worse prices, so slippage is set higher.
+    "thdca": MarketProfile(
+        name="thdca",
+        cfg=BTConfig(strategy="momentum", top_n=5, mom_lookback=252, hold_rank=8, drift_tolerance=0.03,
+                     lot_size=1, commission=0.0016, slippage=0.002),
+        dividend_tax=0.10, universe="universe_thai.txt", db="paper_thdca.db", currency="THB",
+        default_cash=100_000, qty_fmt=",.0f", dca_amount=2_000),
+    # US equal-weight strategy at the same real-money size: ~100,000 THB start (3,000 USD) + ~2,000 THB (60 USD)
+    # a month. Fractional shares (0.01) so every stock can be held even with small amounts.
+    "usdca": MarketProfile(
+        name="usdca",
+        cfg=BTConfig(strategy="equal", max_weight=0.15, drift_tolerance=0.003,
+                     lot_size=0.01, commission=0.0010, slippage=0.0005),
+        dividend_tax=0.15, universe="universe_us.txt", db="paper_usdca.db", currency="USD",
+        default_cash=3_000, qty_fmt=",.2f", dca_amount=60),
+    # The simple alternative: same money, DCA into one Shariah-screened ETF (SPUS). Change the ETF by editing
+    # universe_etf.txt. The fund screens its own holdings, so our AAOIFI stock screen is not applied to it.
+    "etfdca": MarketProfile(
+        name="etfdca",
+        cfg=BTConfig(strategy="fund", lot_size=0.01, commission=0.0010, slippage=0.0005, invest_fraction=0.99),
+        dividend_tax=0.15, universe="universe_etf.txt", db="paper_etfdca.db", currency="USD",
+        default_cash=3_000, qty_fmt=",.2f", dca_amount=60,
+        fund_note="Shariah-screened ETF (fund's own Shariah board / index methodology)"),
 }
 MAX_SCREEN_AGE_DAYS = 100
 
@@ -123,6 +151,7 @@ class StepReport:
     n_targets: int = 0
     total: float = 0.0
     benchmark: float = 0.0
+    deposit: float = 0.0
 
 
 def _value(cash: float, holdings: dict[str, float], prices: pd.Series) -> float:
@@ -161,15 +190,96 @@ def process_dividends(store: Store, md: MarketData, rep: StepReport, dividend_ta
     store.set("last_dividend_date", md.asof.isoformat())
 
 
+def maybe_deposit(store: Store, md: MarketData, profile: MarketProfile, rep: StepReport) -> None:
+    """DCA: add the monthly deposit to both books on the first run of each month (not the start month)."""
+    if profile.dca_amount <= 0:
+        return
+    month = md.asof.strftime("%Y-%m")
+    start = store.get("start_month")
+    if start is None:                       # first run: this month is funded by the initial cash
+        store.set("start_month", month)
+        return
+    if month == start or store.has_deposit(month):
+        return
+    amt = profile.dca_amount
+    store.insert("deposits", {"month": month, "date": md.asof.isoformat(), "amount": amt})
+    store.set("cash", store.get("cash") + amt)
+    store.set("bench_cash", store.get("bench_cash", 0.0) + amt)
+    store.set("contrib", store.get("contrib", store.get("initial_cash")) + amt)
+    rep.deposit = amt
+
+
+def deploy_cash(pf: Portfolio, weights: dict[str, float], screens, dt, cfg: BTConfig, guard, res) -> None:
+    """Invest spare cash (e.g. DCA deposits) one lot at a time into the most under-weight targets.
+    Rules: keep the normal cash reserve, never buy back a stock sold in this same rebalance,
+    never push a position past its target by more than half a lot or past the guard's position limit.
+    Every buy still goes through trade_guard."""
+    if not weights:
+        return
+    sold_today = {t["symbol"] for t in res.trades if t["side"] == "SELL" and str(t["date"]) == str(dt.date())}
+    candidates = set(weights) - sold_today
+    for _ in range(500):
+        total = pf.total_value()
+        spare = pf.cash - total * (1 - cfg.invest_fraction)
+        best, best_gap = None, None
+        for s in candidates:
+            price = pf.prices.get(s)
+            if not price:
+                continue
+            lot_value = cfg.lot_size * price
+            lot_cost = lot_value * (1 + cfg.slippage) * (1 + cfg.commission)
+            after = (pf.holdings.get(s, 0) * price + lot_value) / total
+            if lot_cost > spare or after > guard.max_position_fraction or after > weights[s] + lot_value / total / 2:
+                continue
+            gap = weights[s] - pf.holdings.get(s, 0) * price / total
+            if best is None or gap > best_gap:
+                best, best_gap = s, gap
+        if best is None:
+            return
+        n_before = len(res.trades)
+        _execute(pf, Order(best, "BUY", cfg.lot_size, pf.prices[best]), screens, dt, cfg, guard, res)
+        if len(res.trades) == n_before:      # rejected by the guard -> do not try it again
+            candidates.discard(best)
+
+
+def deploy_benchmark_cash(store: Store, prices: pd.Series, cfg: BTConfig) -> None:
+    """Benchmark DCA: buy its existing basket with new cash, lowest-value holding first, whole lots only."""
+    bh = store.holdings("benchmark")
+    if not bh:
+        return
+    cash = store.get("bench_cash", 0.0)
+    for _ in range(500):
+        best = None
+        for s, q in bh.items():
+            p = float(prices.get(s, float("nan")))
+            if not p > 0:
+                continue
+            cost = cfg.lot_size * p * (1 + cfg.slippage) * (1 + cfg.commission)
+            if cost <= cash and (best is None or q * p < best[1]):
+                best = (s, q * p, cost)
+        if best is None:
+            break
+        s, _, cost = best
+        bh[s] = round(bh[s] + cfg.lot_size, 6)
+        cash -= cost
+    store.save_holdings("benchmark", bh)
+    store.set("bench_cash", cash)
+
+
 def maybe_rebalance(store: Store, md: MarketData, universe: list[str],
                     screen_fn: Callable[[list[str]], list[ScreenResult]],
-                    rep: StepReport, cfg: BTConfig, force: bool = False) -> None:
+                    rep: StepReport, cfg: BTConfig, force: bool = False, dca: bool = False) -> None:
     month = md.asof.strftime("%Y-%m")
     if not force and store.has_rebalance(month):
         return
 
-    # 1) fresh Shariah screen
-    results = screen_fn(universe)
+    # 1) fresh Shariah screen (a Shariah ETF is screened by its own index provider and board)
+    if cfg.strategy == "fund":
+        results = [ScreenResult(symbol=s, name=s, status=Status.COMPLIANT, business_screen="PASS",
+                                reasons=["Shariah-screened ETF: screening done by the fund's index and Shariah board"])
+                   for s in universe]
+    else:
+        results = screen_fn(universe)
     for r in results:
         store.upsert("screenings", {"date": md.asof.isoformat(), "symbol": r.symbol, "status": r.status.value,
                                     "debt_ratio": r.debt_ratio, "cash_ratio": r.cash_ratio,
@@ -193,6 +303,8 @@ def maybe_rebalance(store: Store, md: MarketData, universe: list[str],
                         fee_buffer=cfg.commission + cfg.slippage)
     res = BTResult(equity=pd.Series(dtype=float), benchmark=pd.Series(dtype=float))
     _rebalance(pf, weights, screens, pd.Timestamp(md.asof), cfg, guard, res)
+    if dca:   # small accounts: put spare cash (deposits) to work instead of waiting for the band
+        deploy_cash(pf, weights, screens, pd.Timestamp(md.asof), cfg, guard, res)
 
     store.set("cash", pf.cash)
     store.save_holdings("strategy", pf.holdings)
@@ -219,6 +331,8 @@ def maybe_rebalance(store: Store, md: MarketData, universe: list[str],
         store.save_holdings("benchmark", bh)
         store.set("bench_cash", bcash)
         store.set("bench_started", md.asof.isoformat())
+    elif dca:
+        deploy_benchmark_cash(store, prices, cfg)
 
     rep.rebalanced = True
     rep.trades, rep.rejected = res.trades, res.rejected
@@ -250,7 +364,8 @@ def daily_step(store: Store, md: MarketData, universe: list[str],
                force_rebalance: bool = False, profile: MarketProfile = PROFILES["th"]) -> StepReport:
     rep = StepReport(asof=md.asof)
     process_dividends(store, md, rep, profile.dividend_tax)
-    maybe_rebalance(store, md, universe, screen_fn, rep, profile.cfg, force_rebalance)
+    maybe_deposit(store, md, profile, rep)
+    maybe_rebalance(store, md, universe, screen_fn, rep, profile.cfg, force_rebalance, dca=profile.dca_amount > 0)
     prices = _last_prices(md)
     h = store.holdings("strategy")
     cash = store.get("cash")
@@ -268,7 +383,8 @@ def daily_step(store: Store, md: MarketData, universe: list[str],
     store.set("last_run", {"asof": md.asof.isoformat(), "rebalanced": rep.rebalanced,
                            "trades": len(rep.trades), "rejected": len(rep.rejected)})
     store.upsert("equity", {"date": md.asof.isoformat(), "cash": cash, "holdings_value": rep.total - cash,
-                            "total": rep.total, "benchmark": rep.benchmark})
+                            "total": rep.total, "benchmark": rep.benchmark,
+                            "contrib": store.get("contrib", store.get("initial_cash"))})
     store.commit()
     return rep
 
@@ -302,7 +418,7 @@ def cmd_init(a) -> int:
             return 1
         store.reset()
     cash = a.cash if a.cash is not None else prof.default_cash
-    for k, v in [("market", prof.name), ("initial_cash", cash), ("cash", cash), ("bench_cash", cash),
+    for k, v in [("market", prof.name), ("initial_cash", cash), ("cash", cash), ("bench_cash", cash), ("contrib", cash),
                  ("universe_file", a.universe or prof.universe), ("start_date", date.today().isoformat())]:
         store.set(k, v)
     store.commit()
@@ -311,30 +427,60 @@ def cmd_init(a) -> int:
     return 0
 
 
+def _ensure_initialised(store: Store, prof: MarketProfile, auto_init: bool) -> bool:
+    if store.get("cash") is not None:
+        return True
+    if not auto_init:
+        print(f"Not initialised. Run: python paper_trader.py init --market {prof.name}")
+        return False
+    # First cron run on a fresh database: create the portfolio with the market's default cash
+    for k, v in [("market", prof.name), ("initial_cash", prof.default_cash), ("cash", prof.default_cash),
+                 ("bench_cash", prof.default_cash), ("contrib", prof.default_cash), ("universe_file", prof.universe),
+                 ("start_date", date.today().isoformat())]:
+        store.set(k, v)
+    store.commit()
+    print(f"[{prof.name.upper()}] Auto-initialised paper portfolio: {prof.default_cash:,.0f} {prof.currency}"
+          + (f" + {prof.dca_amount:,.0f} every month" if prof.dca_amount else ""))
+    return True
+
+
 def cmd_run(a) -> int:
-    prof, store = _open(a)
-    if store.get("cash") is None:
-        if not a.auto_init:
-            print(f"Not initialised. Run: python paper_trader.py init{' --market us' if prof.name == 'us' else ''}")
-            return 1
-        # First cron run on a fresh database: create the portfolio with the market's default cash
-        for k, v in [("market", prof.name), ("initial_cash", prof.default_cash), ("cash", prof.default_cash),
-                     ("bench_cash", prof.default_cash), ("universe_file", prof.universe),
-                     ("start_date", date.today().isoformat())]:
-            store.set(k, v)
-        store.commit()
-        print(f"[{prof.name.upper()}] Auto-initialised paper portfolio: {prof.default_cash:,.0f} {prof.currency}")
-    universe = read_symbol_file(store.get("universe_file"))
-    print(f"[{prof.name.upper()}] Downloading prices for {len(universe)} symbols...")
-    md = fetch_market(universe)
-    rep = daily_step(store, md, universe, screen_fn=screen_live, force_rebalance=a.force_rebalance, profile=prof)
-    _print_step(rep, store, prof)
-    return 0
+    """Run one or more portfolios, e.g. --market th,thdca. Portfolios with the same universe share one price
+    download and one Shariah screen, so adding the DCA portfolio costs almost nothing extra."""
+    markets = [m.strip() for m in a.market.split(",") if m.strip()]
+    market_cache: dict[str, tuple] = {}     # universe file -> (universe, MarketData)
+    screen_cache: dict[tuple, list] = {}    # universe -> screen results (one screen per run)
+
+    def shared_screen(universe):
+        key = tuple(universe)
+        if key not in screen_cache:
+            screen_cache[key] = screen_live(universe)
+        return screen_cache[key]
+
+    status = 0
+    for m in markets:
+        sub = argparse.Namespace(**{**vars(a), "market": m})
+        prof, store = _open(sub)
+        if not _ensure_initialised(store, prof, a.auto_init):
+            status = 1
+            continue
+        ufile = store.get("universe_file")
+        if ufile not in market_cache:
+            universe = read_symbol_file(ufile)
+            print(f"[{prof.name.upper()}] Downloading prices for {len(universe)} symbols...")
+            market_cache[ufile] = (universe, fetch_market(universe))
+        universe, md = market_cache[ufile]
+        rep = daily_step(store, md, universe, screen_fn=shared_screen, force_rebalance=a.force_rebalance, profile=prof)
+        _print_step(rep, store, prof)
+        store.close()
+    return status
 
 
 def _print_step(rep: StepReport, store: Store, prof: MarketProfile) -> None:
     init, cur = store.get("initial_cash"), prof.currency
     print(f"\n=== Paper trading [{prof.name.upper()}] {rep.asof} ===")
+    if rep.deposit:
+        print(f"  DCA deposit +{rep.deposit:,.2f} {prof.currency}")
     for d in rep.dividends:
         print(f"  DIVIDEND {d}")
     if rep.rebalanced:
@@ -413,7 +559,8 @@ def cmd_report(a) -> int:
 
 def main(argv=None) -> int:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--market", choices=list(PROFILES), default="th")
+    common.add_argument("--market", default="th",
+                        help=f"one of {', '.join(PROFILES)}; run also accepts a list, e.g. th,thdca")
     common.add_argument("--db", default=None,
                         help="SQLite file or postgresql:// URL (default: $DATABASE_URL, else paper.db / paper_us.db)")
     p = argparse.ArgumentParser(description="Halal paper trader (TH / US)")
@@ -429,6 +576,10 @@ def main(argv=None) -> int:
     sub.add_parser("status", parents=[common])
     sub.add_parser("report", parents=[common])
     a = p.parse_args(argv)
+    names = [m.strip() for m in a.market.split(",")]
+    bad = [m for m in names if m not in PROFILES]
+    if bad or (len(names) > 1 and a.cmd != "run"):
+        p.error(f"--market must be one of {', '.join(PROFILES)} (a comma list only for run)")
     return {"init": cmd_init, "run": cmd_run, "status": cmd_status, "report": cmd_report}[a.cmd](a)
 
 
