@@ -1,14 +1,23 @@
-// Halal Trader dashboard — reads the paper-trading portfolios from Postgres (schemas "th" and "us").
-// Env: DATABASE_URL (required), DASHBOARD_USER + DASHBOARD_PASSWORD (basic auth), PORT
+// Halal Trader dashboard — paper-trading portfolios from Postgres (schemas "th" and "us"),
+// valued with near-real-time quotes (falls back to the last cron prices).
+// Env: DATABASE_URL (required), DASHBOARD_USER + DASHBOARD_PASSWORD (basic auth), PORT, LIVE_QUOTES=0 to disable Yahoo
 const express = require("express");
 const path = require("path");
 const crypto = require("crypto");
 const { Pool } = require("pg");
+const quotes = require("./quotes");
 
 const MARKETS = {
-  th: { name: "หุ้นไทย", flag: "🇹🇭", currency: "THB", strategy: "Momentum top 5 (12 เดือน) + buffer", qtyDigits: 0 },
-  us: { name: "หุ้นสหรัฐฯ", flag: "🇺🇸", currency: "USD", strategy: "Equal weight ทุกตัว + band 0.3%", qtyDigits: 2 },
+  th: { key: "th", name: "หุ้นไทย", short: "TH", currency: "THB", qtyDigits: 0, tz: "Asia/Bangkok",
+        strategy: "Momentum 5 ตัว (12 เดือน) พร้อม buffer", index: "^SET.BK", indexName: "SET Index" },
+  us: { key: "us", name: "หุ้นสหรัฐฯ", short: "US", currency: "USD", qtyDigits: 2, tz: "America/New_York",
+        strategy: "ถือหุ้นฮะลาลทุกตัวเท่ากัน พร้อม band 0.3%", index: "^GSPC", indexName: "S&P 500" },
 };
+const WATCH = [
+  { symbol: "^SET.BK", name: "SET Index", note: "ดัชนีตลาดหุ้นไทย" },
+  { symbol: "^GSPC", name: "S&P 500", note: "ดัชนีหุ้นใหญ่สหรัฐฯ" },
+  { symbol: "THB=X", name: "USD/THB", note: "ค่าเงินบาทต่อดอลลาร์" },
+];
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -24,6 +33,7 @@ const app = express();
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 app.use("/public", express.static(path.join(__dirname, "public")));
+app.use("/fonts", express.static(path.join(path.dirname(require.resolve("@fontsource/ibm-plex-sans-thai/package.json")), "files"), { maxAge: "30d" }));
 app.get("/vendor/chart.js", (req, res) =>
   res.sendFile(path.join(path.dirname(require.resolve("chart.js")), "chart.umd.min.js")));
 
@@ -37,7 +47,7 @@ function safeEqual(a, b) {
 }
 app.get("/health", (req, res) => res.json({ ok: true }));
 app.use((req, res, next) => {
-  if (!USER || !PASS) return next(); // local dev without auth
+  if (!USER || !PASS) return next();
   const [type, token] = (req.headers.authorization || "").split(" ");
   if (type === "Basic" && token) {
     const [u, ...rest] = Buffer.from(token, "base64").toString().split(":");
@@ -46,23 +56,21 @@ app.use((req, res, next) => {
   res.set("WWW-Authenticate", 'Basic realm="Halal Trader"').status(401).send("Authentication required");
 });
 
-// ---------------------------------------------------------------- data access
+// ---------------------------------------------------------------- helpers
 async function schemaExists(m) {
   const r = await pool.query(
     "SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name='meta'", [m]);
   return r.rowCount > 0;
 }
-
+async function tableExists(m, t) {
+  const r = await pool.query(
+    "SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2", [m, t]);
+  return r.rowCount > 0;
+}
 async function meta(m) {
   const r = await pool.query(`SELECT key, value FROM "${m}".meta`);
   return Object.fromEntries(r.rows.map((x) => [x.key, JSON.parse(x.value)]));
 }
-
-async function equity(m) {
-  const r = await pool.query(`SELECT date, cash, total, benchmark FROM "${m}".equity ORDER BY date`);
-  return r.rows;
-}
-
 function maxDrawdown(values) {
   let peak = -Infinity, dd = 0;
   for (const v of values) {
@@ -71,89 +79,211 @@ function maxDrawdown(values) {
   }
   return dd;
 }
+// Average cost per share (fees included) from the trade history
+function averageCosts(trades) {
+  const pos = {};
+  for (const t of trades) {
+    const p = (pos[t.symbol] ||= { qty: 0, cost: 0 });
+    if (t.side === "BUY") {
+      p.qty += t.qty;
+      p.cost += t.qty * t.price + t.fee;
+    } else if (p.qty > 0) {
+      const avg = p.cost / p.qty;
+      p.cost -= avg * Math.min(t.qty, p.qty);
+      p.qty -= t.qty;
+    }
+  }
+  return Object.fromEntries(Object.entries(pos).map(([s, p]) => [s, p.qty > 1e-9 ? p.cost / p.qty : null]));
+}
+// Colour for a % change: red <- neutral -> green
+function heatColor(pct, cap) {
+  if (pct == null || Number.isNaN(pct)) return "#d6dae0";
+  const t = Math.max(-1, Math.min(1, pct / cap));
+  const neutral = [226, 230, 235], gain = [18, 161, 80], loss = [229, 72, 77];
+  const to = t >= 0 ? gain : loss;
+  const k = Math.pow(Math.abs(t), 0.7);
+  return `rgb(${neutral.map((n, i) => Math.round(n + (to[i] - n) * k)).join(",")})`;
+}
+// Small inline SVG line for a list of numbers
+function sparkline(values, w = 96, h = 28) {
+  const v = values.filter((x) => x != null && Number.isFinite(x));
+  if (v.length < 2) return "";
+  const lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
+  const pts = v.map((x, i) => `${((i / (v.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 2 - ((x - lo) / span) * (h - 4)).toFixed(1)}`);
+  const up = v[v.length - 1] >= v[0];
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline fill="none" stroke="${up ? "#12a150" : "#e5484d"}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" points="${pts.join(" ")}"/></svg>`;
+}
+const AVATAR = ["#0f7b5f", "#2f6fdb", "#c2410c", "#7c3aed", "#0e7490", "#b45309", "#be185d", "#4d7c0f"];
+function avatarColor(sym) {
+  let h = 0;
+  for (const c of sym) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return AVATAR[h % AVATAR.length];
+}
+function alignIndex(dates, rows) {
+  if (!rows.length) return dates.map(() => null);
+  let j = 0, last = null;
+  return dates.map((d) => {
+    while (j < rows.length && rows[j].d <= d) last = rows[j++].c;
+    return last;
+  });
+}
+function addDays(iso, n) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
 
-async function summary(m) {
+// ---------------------------------------------------------------- portfolio model
+async function portfolio(m, { withDetail = false } = {}) {
   if (!(await schemaExists(m))) return null;
   const mt = await meta(m);
   if (mt.cash === undefined) return null;
-  const eq = await equity(m);
-  const last = eq[eq.length - 1];
+  const M = MARKETS[m];
   const init = mt.initial_cash;
-  const owed = await pool.query(
-    `SELECT COALESCE(SUM(purification_amount),0) AS v FROM "${m}".dividends WHERE book='strategy' AND donated=0`);
-  const counts = await pool.query(
-    `SELECT (SELECT COUNT(*) FROM "${m}".trades) AS trades, (SELECT COUNT(*) FROM "${m}".rejected) AS rejected,
-            (SELECT COUNT(*) FROM "${m}".holdings WHERE book='strategy') AS holdings`);
-  return {
-    key: m, ...MARKETS[m], meta: mt, init,
-    asof: last ? last.date : null,
-    total: last ? last.total : init,
-    benchmark: last ? last.benchmark : init,
-    ret: last ? last.total / init - 1 : 0,
-    benchRet: last ? last.benchmark / init - 1 : 0,
-    maxdd: maxDrawdown(eq.map((r) => r.total)),
-    benchMaxdd: maxDrawdown(eq.map((r) => r.benchmark)),
-    days: eq.length,
-    purification: Number(owed.rows[0].v),
-    ...Object.fromEntries(Object.entries(counts.rows[0]).map(([k, v]) => [k, Number(v)])),
-    chart: eq.map((r) => ({ d: r.date, s: r.total / init - 1, b: r.benchmark / init - 1 })),
-    lastRun: mt.last_run || null,
-  };
-}
 
-async function detail(m) {
-  const s = await summary(m);
-  if (!s) return null;
-  const prices = s.meta.last_prices || {};
-  const h = await pool.query(`SELECT symbol, qty FROM "${m}".holdings WHERE book='strategy' ORDER BY symbol`);
-  const holdings = h.rows.map((r) => {
-    const price = prices[r.symbol] ?? null;
-    return { symbol: r.symbol, qty: r.qty, price, value: price == null ? null : r.qty * price };
+  const eqRows = (await pool.query(`SELECT date, total, benchmark FROM "${m}".equity ORDER BY date`)).rows;
+  const holdRows = (await pool.query(`SELECT book, symbol, qty FROM "${m}".holdings`)).rows;
+  const strat = holdRows.filter((r) => r.book === "strategy");
+  const bench = holdRows.filter((r) => r.book === "benchmark");
+  const trades = (await pool.query(`SELECT date, symbol, side, qty, price, fee FROM "${m}".trades ORDER BY id`)).rows;
+
+  const symbols = [...new Set(holdRows.map((r) => r.symbol))];
+  const live = await quotes.getQuotes([...symbols, M.index]);
+  const last = mt.last_prices || {};
+  const prev = mt.prev_prices || {};
+  const priceOf = (s) => (live[s]?.price ?? last[s] ?? null);
+  const prevOf = (s) => (live[s]?.prevClose ?? prev[s] ?? null);
+
+  // price history for sparklines (last 30 closes)
+  const hist = {};
+  if (await tableExists(m, "prices")) {
+    const rows = (await pool.query(
+      `SELECT symbol, date, close FROM (
+         SELECT symbol, date, close, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) rn
+         FROM "${m}".prices WHERE symbol = ANY($1)) x WHERE rn <= 30 ORDER BY symbol, date`, [strat.map((r) => r.symbol)])).rows;
+    rows.forEach((r) => (hist[r.symbol] ||= []).push(r.close));
+  }
+
+  const avg = averageCosts(trades);
+  let invested = 0, prevInvested = 0;
+  const holdings = strat.map((r) => {
+    const price = priceOf(r.symbol);
+    const pc = prevOf(r.symbol);
+    const value = price == null ? null : r.qty * price;
+    const dayPct = live[r.symbol]?.changePct ?? (price != null && pc ? price / pc - 1 : null);
+    const cost = avg[r.symbol] != null ? avg[r.symbol] * r.qty : null;
+    invested += value || 0;
+    prevInvested += pc != null ? r.qty * pc : (value || 0);
+    const series = [...(hist[r.symbol] || [])];
+    if (live[r.symbol]?.price != null) series.push(live[r.symbol].price);
+    return {
+      symbol: r.symbol, label: r.symbol.replace(".BK", ""), name: live[r.symbol]?.name || null,
+      avatar: avatarColor(r.symbol), qty: r.qty, price, avgCost: avg[r.symbol] ?? null, value,
+      dayPct, dayChange: live[r.symbol]?.change ?? (price != null && pc != null ? price - pc : null),
+      pnl: value != null && cost != null ? value - cost : null,
+      pnlPct: price != null && avg[r.symbol] ? price / avg[r.symbol] - 1 : null,
+      spark: sparkline(series), live: Boolean(live[r.symbol]),
+    };
   });
-  const invested = holdings.reduce((a, x) => a + (x.value || 0), 0);
-  holdings.forEach((x) => (x.weight = x.value == null ? null : x.value / s.total));
+  const total = mt.cash + invested;
+  const dayCap = m === "us" ? 0.03 : 0.04;
+  holdings.forEach((h) => {
+    h.weight = h.value == null ? null : h.value / total;
+    h.dayColor = heatColor(h.dayPct, dayCap);
+    h.pnlColor = heatColor(h.pnlPct, 0.15);
+    h.dayDark = Math.abs(h.dayPct || 0) / dayCap > 0.55;
+    h.pnlDark = Math.abs(h.pnlPct || 0) / 0.15 > 0.55;
+  });
   holdings.sort((a, b) => (b.value || 0) - (a.value || 0));
+  const benchTotal = (mt.bench_cash ?? 0) + bench.reduce((a, r) => a + r.qty * (priceOf(r.symbol) ?? 0), 0);
 
-  const trades = (await pool.query(
-    `SELECT date, symbol, side, qty, price, fee FROM "${m}".trades ORDER BY id DESC LIMIT 100`)).rows;
+  // time series: stored daily equity + today's live point, with the market index aligned by date
+  const series = eqRows.map((r) => ({ d: r.date, s: r.total, b: r.benchmark }));
+  const liveCount = holdings.filter((h) => h.live).length;
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: M.tz });
+  if (liveCount && (!series.length || series[series.length - 1].d < today)) series.push({ d: today, s: total, b: benchTotal, live: true });
+  const from = series.length ? addDays(series[0].d, -7) : today;
+  const idxRows = await quotes.getHistory(M.index, from);
+  const idxVals = alignIndex(series.map((p) => p.d), idxRows);
+  if (live[M.index]?.price != null && series.length && series[series.length - 1].live) idxVals[idxVals.length - 1] = live[M.index].price;
+  series.forEach((p, i) => (p.i = idxVals[i]));
+
+  const quoteTimes = Object.values(live).map((q) => q.time).filter(Boolean);
+  const dayAbs = invested - prevInvested;
+  const owed = (await pool.query(
+    `SELECT COALESCE(SUM(purification_amount),0) AS v FROM "${m}".dividends WHERE book='strategy' AND donated=0`)).rows[0].v;
+
+  const base = {
+    ...M, meta: mt, init, total, benchTotal, ret: total / init - 1, benchRet: benchTotal / init - 1,
+    dayAbs, dayPct: prevInvested ? dayAbs / (mt.cash + prevInvested) : null, cash: mt.cash, invested,
+    holdings, series, hasIndex: idxVals.some((x) => x != null),
+    indexQuote: live[M.index] || null,
+    maxdd: maxDrawdown(eqRows.map((r) => r.total)), benchMaxdd: maxDrawdown(eqRows.map((r) => r.benchmark)),
+    asof: eqRows.length ? eqRows[eqRows.length - 1].date : null,
+    live: liveCount > 0, liveCount, quoteTime: quoteTimes.length ? new Date(Math.max(...quoteTimes)) : null,
+    purification: Number(owed),
+  };
+  base.lead = base.ret - base.benchRet;
+  const movers = holdings.filter((h) => h.dayPct != null).sort((a, b) => b.dayPct - a.dayPct);
+  base.gainers = movers.filter((h) => h.dayPct > 0).slice(0, 3);
+  base.losers = movers.filter((h) => h.dayPct < 0).reverse().slice(0, 3);
+  if (!withDetail) return base;
+
   const rejected = (await pool.query(
     `SELECT date, symbol, side, qty, reasons FROM "${m}".rejected ORDER BY id DESC LIMIT 20`)).rows;
   const dividends = (await pool.query(
     `SELECT date, symbol, qty, dps, net_amount, purification_rate, purification_amount, donated
      FROM "${m}".dividends WHERE book='strategy' ORDER BY date DESC LIMIT 50`)).rows;
   const lastScreen = (await pool.query(`SELECT MAX(date) AS d FROM "${m}".screenings`)).rows[0].d;
-  let screening = { date: lastScreen, counts: {}, rows: [] };
+  const screening = { date: lastScreen, counts: {}, rows: [] };
   if (lastScreen) {
-    const rows = (await pool.query(
+    screening.rows = (await pool.query(
       `SELECT symbol, status, debt_ratio, cash_ratio, impermissible_ratio, reasons
        FROM "${m}".screenings WHERE date=$1 ORDER BY status, symbol`, [lastScreen])).rows;
-    screening.rows = rows;
-    rows.forEach((r) => (screening.counts[r.status] = (screening.counts[r.status] || 0) + 1));
+    screening.rows.forEach((r) => (screening.counts[r.status] = (screening.counts[r.status] || 0) + 1));
   }
-  const reb = (await pool.query(
+  const rebalances = (await pool.query(
     `SELECT month, date, targets FROM "${m}".rebalances ORDER BY month DESC LIMIT 12`)).rows
     .map((r) => ({ ...r, targets: Object.keys(JSON.parse(r.targets || "{}")).length }));
-  return { ...s, holdings, cash: s.meta.cash, invested, trades, rejected, dividends, screening, rebalances: reb };
+  return { ...base, trades: trades.slice(-100).reverse(), rejected, dividends, screening, rebalances };
+}
+
+async function marketWatch() {
+  const q = await quotes.getQuotes(WATCH.map((w) => w.symbol));
+  const from = addDays(new Date().toISOString().slice(0, 10), -35);
+  const out = [];
+  for (const w of WATCH) {
+    const rows = await quotes.getHistory(w.symbol, from);
+    const vals = rows.map((r) => r.c);
+    if (q[w.symbol]?.price != null) vals.push(q[w.symbol].price);
+    if (!vals.length && !q[w.symbol]) continue;
+    out.push({ ...w, quote: q[w.symbol] || null, spark: sparkline(vals, 220, 56), last: vals[vals.length - 1] ?? null });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- formatting helpers for views
 const fmt = {
   money: (v, d = 2) => (v == null ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })),
+  signed: (v, d = 2) => (v == null ? "–" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(Number(v)).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })}`),
   pct: (v, d = 2) => {
     if (v == null) return "–";
-    const x = Math.abs(v * 100) < 0.5 * 10 ** -d ? 0 : v * 100;   // no "+0.00%" / "-0.00%"
-    return `${x > 0 ? "+" : ""}${x.toFixed(d)}%`;
+    const x = Math.abs(v * 100) < 0.5 * 10 ** -d ? 0 : v * 100;
+    return `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(d)}%`;
   },
+  pctAbs: (v, d = 2) => (v == null ? "–" : `${Math.abs(v * 100).toFixed(d)}%`),
   ratio: (v) => (v == null ? "–" : `${(v * 100).toFixed(1)}%`),
-  cls: (v) => (v > 0.00005 ? "pos" : v < -0.00005 ? "neg" : ""),
+  cls: (v) => (v == null ? "" : v > 0.00005 ? "up" : v < -0.00005 ? "down" : ""),
+  time: (d) => (d ? d.toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" }) : ""),
+  thDate: (s) => (s ? new Date(s + "T00:00:00Z").toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "–"),
 };
 
 // ---------------------------------------------------------------- routes
 app.get("/", async (req, res, next) => {
   try {
     const items = [];
-    for (const m of Object.keys(MARKETS)) items.push((await summary(m)) || { key: m, ...MARKETS[m], empty: true });
-    res.render("index", { items, fmt });
+    for (const m of Object.keys(MARKETS)) items.push((await portfolio(m)) || { ...MARKETS[m], empty: true });
+    res.render("index", { items, watch: await marketWatch(), fmt, active: "home" });
   } catch (e) { next(e); }
 });
 
@@ -161,9 +291,9 @@ app.get("/m/:market", async (req, res, next) => {
   const m = req.params.market;
   if (!MARKETS[m]) return res.status(404).send("Unknown market");
   try {
-    const d = await detail(m);
-    if (!d) return res.render("empty", { market: { key: m, ...MARKETS[m] } });
-    res.render("market", { d, fmt });
+    const d = await portfolio(m, { withDetail: true });
+    if (!d) return res.render("empty", { market: MARKETS[m], fmt, active: m });
+    res.render("market", { d, fmt, active: m });
   } catch (e) { next(e); }
 });
 
@@ -172,5 +302,8 @@ app.use((err, req, res, next) => {
   res.status(500).send("Error: " + err.message);
 });
 
-const port = process.env.PORT || 3000;
-app.listen(port, () => console.log(`Dashboard on http://localhost:${port}`));
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  app.listen(port, () => console.log(`Dashboard on http://localhost:${port}`));
+}
+module.exports = { app, averageCosts, heatColor, sparkline, alignIndex };

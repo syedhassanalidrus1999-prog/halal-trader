@@ -207,3 +207,16 @@ def test_run_auto_init_creates_portfolio(tmp_path, monkeypatch):
     assert len(s.holdings("strategy")) == len(SYMS)
     assert pt_main(["run", "--market", "us", "--auto-init"]) == 0  # second run: no re-init
     assert s.get("initial_cash") == 30_000
+
+
+def test_price_history_backfill_then_incremental(store):
+    md = make_market()
+    daily_step(store, upto(md, 300), SYMS, fake_screener())
+    held = set(store.holdings("strategy")) | set(store.holdings("benchmark"))
+    n1 = store.count("prices")
+    assert n1 == 60 * len(held)                       # 60-day backfill per symbol
+    daily_step(store, upto(md, 301), SYMS, fake_screener())
+    daily_step(store, upto(md, 301), SYMS, fake_screener())   # same day again: no duplicates
+    held2 = set(store.holdings("strategy")) | set(store.holdings("benchmark"))
+    assert store.count("prices") >= n1 + len(held & held2)
+    assert store.scalar("SELECT COUNT(*) FROM (SELECT date, symbol FROM prices GROUP BY date, symbol HAVING COUNT(*) > 1) x") == 0

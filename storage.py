@@ -31,6 +31,7 @@ TABLES: dict[str, tuple[list[tuple[str, str]], list[str]]] = {
                    ("donated", "INTEGER")], ["date", "book", "symbol"]),
     "equity": ([("date", "TEXT"), ("cash", "REAL"), ("holdings_value", "REAL"), ("total", "REAL"),
                 ("benchmark", "REAL")], ["date"]),
+    "prices": ([("date", "TEXT"), ("symbol", "TEXT"), ("close", "REAL")], ["date", "symbol"]),
 }
 
 
@@ -167,6 +168,9 @@ class Store:
 
     def has_rebalance(self, month: str) -> bool:
         return self.scalar("SELECT 1 FROM rebalances WHERE month=?", (month,)) is not None
+
+    def last_price_dates(self) -> dict[str, str]:
+        return {s: d for s, d in self.query("SELECT symbol, MAX(date) FROM prices GROUP BY symbol")}
 
     def count(self, table: str) -> int:
         return int(self.scalar(f"SELECT COUNT(*) FROM {table}"))

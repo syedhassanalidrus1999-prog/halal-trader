@@ -227,6 +227,24 @@ def maybe_rebalance(store: Store, md: MarketData, universe: list[str],
         rep.targets = sorted(weights, key=weights.get, reverse=True) or ["CASH (no stocks selected)"]
 
 
+PRICE_BACKFILL_DAYS = 60
+
+
+def save_price_history(store: Store, closes: pd.DataFrame, symbols: set[str]) -> None:
+    """Daily closes for the dashboard sparklines: backfill 60 days the first time, then only new days."""
+    last = store.last_price_dates()
+    for sym in symbols:
+        if sym not in closes:
+            continue
+        col = closes[sym].dropna().iloc[-PRICE_BACKFILL_DAYS:]
+        since = last.get(sym)
+        for dt, v in col.items():
+            d = dt.date().isoformat()
+            if since and d <= since:
+                continue
+            store.upsert("prices", {"date": d, "symbol": sym, "close": round(float(v), 4)})
+
+
 def daily_step(store: Store, md: MarketData, universe: list[str],
                screen_fn: Callable[[list[str]], list[ScreenResult]] = screen_live,
                force_rebalance: bool = False, profile: MarketProfile = PROFILES["th"]) -> StepReport:
@@ -241,6 +259,12 @@ def daily_step(store: Store, md: MarketData, universe: list[str],
     held_any = set(h) | set(store.holdings("benchmark"))
     store.set("last_prices", {s: round(float(prices[s]), 4) for s in held_any
                               if s in prices and not math.isnan(prices[s])})
+    closes = md.close.ffill()
+    save_price_history(store, closes, held_any)
+    if len(closes) >= 2:   # previous close -> daily % change on the dashboard
+        prev = closes.iloc[-2]
+        store.set("prev_prices", {s: round(float(prev[s]), 4) for s in held_any
+                                  if s in prev and not math.isnan(prev[s])})
     store.set("last_run", {"asof": md.asof.isoformat(), "rebalanced": rep.rebalanced,
                            "trades": len(rep.trades), "rejected": len(rep.rejected)})
     store.upsert("equity", {"date": md.asof.isoformat(), "cash": cash, "holdings_value": rep.total - cash,

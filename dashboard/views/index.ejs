@@ -1,26 +1,85 @@
 <%- include("_header", { title: "ภาพรวม", active: "home" }) %>
-<div class="grid">
-<% items.forEach(s => { %>
-  <div class="card">
-    <h2><%= s.flag %> <%= s.name %> <a class="sub" href="/m/<%= s.key %>">รายละเอียด →</a></h2>
-    <div class="sub"><%= s.strategy %></div>
-    <% if (s.empty) { %>
-      <p class="sub mt">ยังไม่ได้เริ่มพอร์ตนี้ — ระบบจะสร้างให้เองเมื่อ cron รันครั้งแรก</p>
-    <% } else { %>
-      <div class="kpis">
-        <div class="kpi"><div class="label">มูลค่าพอร์ต (<%= s.currency %>)</div><div class="value"><%= fmt.money(s.total) %></div></div>
-        <div class="kpi"><div class="label">ผลตอบแทน</div><div class="value <%= fmt.cls(s.ret) %>"><%= fmt.pct(s.ret) %></div></div>
-        <div class="kpi"><div class="label">Benchmark</div><div class="value <%= fmt.cls(s.benchRet) %>"><%= fmt.pct(s.benchRet) %></div></div>
-        <div class="kpi"><div class="label">ชนะ/แพ้ benchmark</div><div class="value <%= fmt.cls(s.ret - s.benchRet) %>"><%= fmt.pct(s.ret - s.benchRet) %></div></div>
-      </div>
-      <%- include("_chart", { id: "c_" + s.key, points: s.chart }) %>
-      <p class="sub">เริ่ม <%= s.meta.start_date %> · ข้อมูลล่าสุด <%= s.asof || "–" %> (<%= s.days %> วันทำการ) ·
-        ถือ <%= s.holdings %> ตัว · ซื้อขาย <%= s.trades %> ครั้ง · ถูกกฎเหล็กปฏิเสธ <%= s.rejected %> ·
-        เงินชำระล้างค้างบริจาค <strong><%= fmt.money(s.purification) %> <%= s.currency %></strong></p>
-    <% } %>
+<% const RL = 'data-1w="1 สัปดาห์" data-1m="1 เดือน" data-3m="3 เดือน" data-ytd="ตั้งแต่ต้นปี" data-1y="1 ปี" data-all="ตั้งแต่เริ่ม"'; %>
+
+<div class="pagehead">
+  <h1>ภาพรวม</h1>
+  <div class="range" id="range" role="group" aria-label="ช่วงเวลา">
+    <% ["1W","1M","3M","YTD","1Y","ALL"].forEach(r => { %><button type="button" data-range="<%= r %>"><%= r === "ALL" ? "ทั้งหมด" : r %></button><% }) %>
   </div>
-<% }) %>
 </div>
-<div class="note">ข้อมูลนี้เป็นการเทรดด้วยเงินปลอมกับราคาจริง เพื่อทดสอบกลยุทธ์ ไม่ใช่คำแนะนำการลงทุน ·
-  ต้องดูต่อเนื่องอย่างน้อย 3–6 เดือนก่อนสรุปผล · ควรให้ผู้รู้ด้านชะรีอะฮ์รับรองเกณฑ์การคัดกรอง</div>
-</main></body></html>
+
+<div class="grid-2">
+  <div style="display:grid;gap:14px">
+    <% items.forEach(s => { %>
+      <% if (s.empty) { %>
+        <div class="pcard"><h2 style="margin:0;font-size:16px"><span class="mkt"><%= s.short %></span> <%= s.name %></h2>
+          <p class="muted">ยังไม่มีพอร์ตนี้ ระบบจะสร้างให้เองเมื่อรันตามเวลาครั้งแรก</p></div>
+      <% } else { %>
+        <a class="pcard" href="/m/<%= s.key %>">
+          <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <div style="font-weight:600"><span class="mkt"><%= s.short %></span> <%= s.name %></div>
+              <div class="small muted"><%= s.strategy %></div>
+            </div>
+            <div class="livebar"><span class="dot <%= s.live ? '' : 'off' %>"></span><%= s.live ? `${fmt.time(s.quoteTime)} น.` : fmt.thDate(s.asof) %></div>
+          </div>
+          <div class="big"><%= fmt.money(s.total) %><span class="cur"><%= s.currency %></span></div>
+          <div class="pcard-row">
+            <span>วันนี้ <span class="pill <%= fmt.cls(s.dayPct) %>"><%= fmt.pct(s.dayPct) %></span></span>
+            <span><span data-range-label="<%= s.key %>" <%- RL %>>ตั้งแต่เริ่ม</span> <strong data-range-ret="<%= s.key %>s" class="val">–</strong></span>
+            <span>benchmark <strong data-range-ret="<%= s.key %>b" class="val">–</strong></span>
+            <% if (s.hasIndex) { %><span><%= s.indexName %> <strong data-range-ret="<%= s.key %>i" class="val">–</strong></span><% } %>
+          </div>
+          <div class="chart-box"><canvas id="c_<%= s.key %>" role="img" aria-label="กราฟผลตอบแทน <%= s.name %>"></canvas></div>
+        </a>
+      <% } %>
+    <% }) %>
+    <div class="legend small" style="padding:0 4px">
+      <span style="--c:var(--s-ours)">พอร์ตของเรา</span><span style="--c:var(--s-bench)">ซื้อแล้วถือ</span><span style="--c:var(--s-index)">ดัชนีตลาด</span>
+    </div>
+  </div>
+
+  <div>
+    <section class="panel" style="margin-top:0">
+      <div class="panel-head"><h2>เคลื่อนไหวมากสุดวันนี้</h2></div>
+      <div class="panel-body">
+        <% const movers = items.filter(s => !s.empty).flatMap(s => s.holdings.filter(h => h.dayPct != null).map(h => ({ ...h, mkt: s.short })))
+             .sort((a, b) => Math.abs(b.dayPct) - Math.abs(a.dayPct)).slice(0, 5); %>
+        <% if (!movers.length) { %><p class="muted small">ยังไม่มีข้อมูลการเปลี่ยนแปลงวันนี้</p><% } %>
+        <% movers.forEach(h => { %>
+          <div class="mover">
+            <span class="av" style="background:<%= h.avatar %>"><%= h.label.slice(0, 1) %></span>
+            <span><b><%= h.label %></b> <span class="mkt"><%= h.mkt %></span><div class="small muted"><%= fmt.money(h.price) %></div></span>
+            <%- h.spark %>
+            <span class="pill <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></span>
+          </div>
+        <% }) %>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>ตลาดวันนี้</h2><span class="small muted">30 วันล่าสุด</span></div>
+      <div class="panel-body">
+        <% if (!watch.length) { %><p class="muted small">ดึงข้อมูลดัชนีไม่ได้ในตอนนี้ ลองรีเฟรชอีกครั้งภายหลัง</p><% } %>
+        <% watch.forEach(w => { %>
+          <div class="watch">
+            <div class="w-top"><span class="w-name"><%= w.name %></span><span><%= fmt.money(w.quote?.price ?? w.last) %></span></div>
+            <div class="w-top small"><span class="muted"><%= w.note %></span><span class="<%= fmt.cls(w.quote?.changePct) %>"><%= fmt.pct(w.quote?.changePct) %></span></div>
+            <%- w.spark %>
+          </div>
+        <% }) %>
+      </div>
+    </section>
+  </div>
+</div>
+
+<p class="note">หน้านี้แสดงผลการทดสอบกลยุทธ์ด้วยเงินปลอม ไม่ใช่คำแนะนำการลงทุน ควรดูต่อเนื่องอย่างน้อย 3–6 เดือนก่อนสรุปผล และควรให้ผู้รู้ด้านชะรีอะฮ์รับรองเกณฑ์การคัดกรอง</p>
+
+<script>
+  const charts = [];
+  <% items.filter(s => !s.empty).forEach(s => { %>
+    charts.push(HT.comparison("c_<%= s.key %>", <%- JSON.stringify(s.series) %>, { compact: true, scope: "<%= s.key %>", indexName: <%- JSON.stringify(s.indexName) %> }));
+  <% }) %>
+  HT.rangeSelector("range", (k) => charts.forEach((c) => c.apply(k)), "ALL");
+</script>
+</main></div></body></html>
