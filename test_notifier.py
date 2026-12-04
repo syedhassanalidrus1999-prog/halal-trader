@@ -104,3 +104,24 @@ def test_failure_is_reported(tmp_path, monkeypatch):
     mp.open_store(db).close()
     nt.notify_failure(db, RuntimeError("yahoo down"))
     assert calls and "yahoo down" in calls[0]
+
+
+def test_pending_dividends_count_as_cash_and_show_in_reminder(tmp_path, monkeypatch):
+    monkeypatch.delenv("MY_PORTFOLIO_JSON", raising=False)
+    db = str(tmp_path / "mine.db")
+    st = mp.open_store(db)
+    st.execute("CREATE TABLE my_dividends (id INTEGER PRIMARY KEY, date TEXT, symbol TEXT, net_usd REAL, tax_usd REAL, "
+               "purify_rate REAL, reinvested INTEGER DEFAULT 0, purified INTEGER DEFAULT 0, created_at TEXT)")
+    st.execute("INSERT INTO my_dividends (date, symbol, net_usd, tax_usd, purify_rate) VALUES ('2026-11-27', 'SPUS', 20, 3.5, 0.02)")
+    st.commit(); st.close()
+    _run(tmp_path, "sqlite", "2026-12-01")
+    sent, _ = _run(tmp_path, "sqlite", "2026-12-29")
+    dca = [m for m in sent if "DCA" in m]
+    assert dca and "ปันผลรอลงทุน 20.00 USD" in dca[0]
+    st = mp.open_store(db)
+    total, = st.query("SELECT total_usd FROM my_snapshots ORDER BY date DESC LIMIT 1")[0]
+    pos = st.scalar("SELECT SUM(value_usd) FROM my_positions WHERE date=(SELECT MAX(date) FROM my_positions)")
+    assert abs(total - pos - 20) < 1e-6
+    st.close()
+    sent, _ = _run(tmp_path, "sqlite", "2027-01-02")          # Saturday -> weekly lists purification
+    assert any("ชำระล้าง" in m for m in sent if "สรุปสัปดาห์" in m)

@@ -207,6 +207,8 @@ def collect(st, snap, cfg, closes, now: datetime) -> list[tuple[str, str]]:
         if kind:
             lines = "\n".join(f"• {s} {fmt_baht(t)} บาท (~{t / snap.fx:,.2f} USD)" for s, t in dca_split(snap.dca_thb, cfg["dca_target"], sat, picks))
             head = "💰 <b>สิ้นเดือนแล้ว ถึงเวลา DCA</b>" if kind == "eom" else "⏰ <b>เดือนนี้ยังไม่ได้ DCA</b>"
+            if snap.cash_usd >= 1:
+                lines += f"\n• + เงินปันผลรอลงทุน {snap.cash_usd:,.2f} USD ใช้ซื้อ {cfg['dca_target']} รวมไปด้วย"
             out.append((f"dca:{kind}:{month}", f"{head}\n{lines}\nซื้อใน Dime แล้วกด \"บันทึกว่าทำแล้ว\"" + link("/me")))
 
     # Goal milestones (baseline set silently the first time, so old milestones are not re-announced)
@@ -264,6 +266,11 @@ def collect(st, snap, cfg, closes, now: datetime) -> list[tuple[str, str]]:
             lines.append(f"ทอง {fmt_baht(gold['value'])} บาท ({gold['value'] - gold['cost']:+,.0f}) · "
                          f"ราคา {fmt_baht(gold['price'])} / เท่าทุน {fmt_baht(gold['breakeven'])}")
         todo = [a["text"] for a in snap.advice if a["kind"] in ("sell", "buy", "review")]
+        if st.has_table("my_dividends"):
+            due = st.scalar("SELECT COALESCE(SUM((net_usd + COALESCE(tax_usd, 0)) * purify_rate), 0) FROM my_dividends "
+                            "WHERE purified=0 AND purify_rate IS NOT NULL") or 0
+            if due * snap.fx >= 1:
+                todo.append(f"บริจาคชำระล้างปันผลราว {due * snap.fx:,.0f} บาท")
         lines.append("ต้องทำ: " + ("\n• " + "\n• ".join(todo) if todo else "ไม่มี ✓"))
         out.append((f"weekly:{iso[0]}-{iso[1]}", "\n".join(lines) + link("/me")))
 

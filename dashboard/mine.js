@@ -65,6 +65,19 @@ function planOptions({ valueThb, goal, dca, satellite, picks, target }) {
   return out;
 }
 
+/** Dividend totals. Rows: {net_usd, tax_usd, purify_rate, reinvested, purified, date}. */
+function dividendSummary(rows, year) {
+  const gross = (r) => (r.net_usd || 0) + (r.tax_usd || 0);
+  const sum = (f, xs = rows) => xs.reduce((a, r) => a + f(r), 0);
+  const thisYear = rows.filter((r) => String(r.date).startsWith(String(year)));
+  return {
+    totalNet: sum((r) => r.net_usd || 0), yearNet: sum((r) => r.net_usd || 0, thisYear), tax: sum((r) => r.tax_usd || 0),
+    pending: sum((r) => (r.reinvested ? 0 : r.net_usd || 0)),
+    purifyDue: sum((r) => (r.purified || r.purify_rate == null ? 0 : gross(r) * r.purify_rate)),
+    unknownRate: rows.some((r) => !r.purified && r.purify_rate == null),
+  };
+}
+
 /** Time-weighted return of an equity series [{total, contrib}] (deposits removed). */
 function twrOf(rows) {
   let g = 1;
@@ -114,6 +127,8 @@ const DDL = [
   `CREATE SCHEMA IF NOT EXISTS mine`,
   `CREATE TABLE IF NOT EXISTS mine.meta (key TEXT PRIMARY KEY, value TEXT)`,
   `CREATE TABLE IF NOT EXISTS mine.my_holdings (symbol TEXT PRIMARY KEY, qty DOUBLE PRECISION, cost_usd DOUBLE PRECISION, estimated INTEGER DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS mine.my_dividends (id SERIAL PRIMARY KEY, date TEXT, symbol TEXT, net_usd DOUBLE PRECISION,
+     tax_usd DOUBLE PRECISION, purify_rate DOUBLE PRECISION, reinvested INTEGER DEFAULT 0, purified INTEGER DEFAULT 0, created_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS mine.my_trades (id SERIAL PRIMARY KEY, date TEXT, symbol TEXT, side TEXT, qty DOUBLE PRECISION,
      price_usd DOUBLE PRECISION, fee_usd DOUBLE PRECISION, realized_usd DOUBLE PRECISION, created_at TEXT)`,
 ];
@@ -130,6 +145,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
       funds: [...new Set([...(m.funds || DEFAULT_FUNDS), target].map((s) => s.toUpperCase()))],
       max_weight_warn: Number(m.max_weight_warn ?? 0.35), seeded: !!m.seeded,
       satellite_pct: Number(m.satellite_pct ?? 0),
+      purify_rates: m.purify_rates || {},
     };
   }
   async function setMeta(client, key, value) {
@@ -214,6 +230,11 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     holdings.sort((a, b) => (b.value || 0) - (a.value || 0));
     holdings.forEach((h) => (h.weight = total ? (h.value || 0) / total : 0));
     const cost = holdings.reduce((a, h) => a + (h.cost_usd || 0), 0);
+    const holdingsValue = total;
+    await ensure();
+    const divRows = (await pool.query(`SELECT * FROM mine.my_dividends ORDER BY date DESC, id DESC`)).rows;
+    const div = dividendSummary(divRows, bangkokToday().slice(0, 4));
+    total += div.pending;                         // dividends not yet reinvested are cash in the portfolio
     const totalThb = fx ? total * fx : null;
 
     const monthNow = bangkokToday().slice(0, 7);
@@ -222,7 +243,10 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     const dcaBoughtUsd = (await pool.query(
       `SELECT COALESCE(SUM(qty * price_usd + fee_usd), 0) AS v FROM mine.my_trades WHERE side='BUY' AND symbol = ANY($1) AND substr(date, 1, 7)=$2`,
       [dcaSyms, monthNow])).rows[0].v;
-    const advice = makeAdvice({ holdings, total, settings, fx, dcaBoughtUsd: Number(dcaBoughtUsd), picks });
+    const advice = makeAdvice({ holdings, total: holdingsValue, settings, fx, dcaBoughtUsd: Number(dcaBoughtUsd), picks });
+    if (div.pending >= 1) advice.unshift({ kind: "buy", symbol: settings.dca_target, prefill: { side: "BUY", symbol: settings.dca_target, useDiv: true },
+      text: `เงินปันผลรอลงทุน ${div.pending.toFixed(2)} USD: ใช้ซื้อ ${settings.dca_target} รวมกับ DCA รอบนี้` });
+    if (div.purifyDue * (fx || 0) >= 1) advice.push({ kind: "info", text: `ชำระล้างปันผล: ควรบริจาคราว ${(div.purifyDue * fx).toFixed(0)} บาท (ดูส่วน "ปันผล")` });
     const plans = totalThb == null ? [] : planOptions({ valueThb: totalThb, goal: settings.goal_thb, dca: settings.dca_thb,
       satellite: settings.satellite_pct, picks, target: settings.dca_target });
     const scoreboard = await pickerScoreboard();
@@ -249,8 +273,9 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     const lastSnap = snaps[snaps.length - 1];
 
     return {
-      name: settings.name, settings, asof: lastSnap?.date || null, fx, total, totalThb, cost, profit: total - cost,
-      profitPct: cost ? total / cost - 1 : null, dayAbs: total - prevTotal, dayPct: prevTotal ? total / prevTotal - 1 : null,
+      name: settings.name, settings, asof: lastSnap?.date || null, fx, total, totalThb, cost,
+      profit: holdingsValue - cost + div.totalNet, profitPct: cost ? (holdingsValue - cost + div.totalNet) / cost : null,
+      div, divRows: divRows.slice(0, 24), holdingsValue, dayAbs: total - prevTotal, dayPct: prevTotal ? total / prevTotal - 1 : null,
       goal, dca, dcaTarget: settings.dca_target, progress: goal && totalThb ? Math.min(totalThb / goal, 1) : 0,
       remaining: totalThb == null ? null : Math.max(goal - totalThb, 0),
       eta, etaText: { flat: etaLabel(eta.flat), avg: etaLabel(eta.avg) }, advice, holdings, trades,
@@ -290,6 +315,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
       await client.query(`INSERT INTO mine.my_trades (date, symbol, side, qty, price_usd, fee_usd, realized_usd, created_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [date, symbol, side, qty, price, fee, side === "SELL" ? r.realized : null, new Date().toISOString()]);
       if (!settings.seeded) await setMeta(client, "seeded", true);
+      if (side === "BUY" && req.body.use_div === "1") await client.query(`UPDATE mine.my_dividends SET reinvested=1 WHERE reinvested=0`);
       await client.query("COMMIT");
       const qs = qty.toLocaleString("en-US", { maximumFractionDigits: 6 });
       back(res, side === "BUY" ? `บันทึกซื้อ ${symbol} ${qs} หุ้นแล้ว`
@@ -308,6 +334,48 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
       ON CONFLICT (symbol) DO UPDATE SET qty=EXCLUDED.qty, cost_usd=EXCLUDED.cost_usd, estimated=0`, [symbol, qty, cost]);
     await setMeta(pool, "seeded", true);
     back(res, qty === 0 ? `ลบ ${symbol} ออกจากพอร์ตแล้ว` : `แก้ยอด ${symbol} แล้ว`);
+  });
+
+  post("/me/dividend", async (req, res, back) => {
+    const symbol = String(req.body.symbol || "").trim().toUpperCase();
+    const net = num(req.body.net_usd), tax = num(req.body.tax_usd || 0, { allowZero: true });
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(req.body.date || "") ? req.body.date : bangkokToday();
+    if (!SYMBOL_RE.test(symbol)) throw fail("ชื่อหุ้นไม่ถูกต้อง");
+    if (net == null || tax == null) throw fail("กรอกยอดปันผลที่ได้รับเป็นตัวเลขที่มากกว่า 0");
+    await ensure();
+    const s = await getSettings();
+    let rate = s.purify_rates[symbol] ?? null;                       // funds: rate published by the fund
+    if (rate == null && !s.funds.includes(symbol) && (await tableExists("mine", "my_positions"))) {
+      const r = (await pool.query(`SELECT impermissible_ratio FROM mine.my_positions WHERE symbol=$1 ORDER BY date DESC LIMIT 1`, [symbol])).rows[0];
+      rate = r?.impermissible_ratio ?? null;                          // stocks: impermissible income share from the screen
+    }
+    await pool.query(`INSERT INTO mine.my_dividends (date, symbol, net_usd, tax_usd, purify_rate, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [date, symbol, net, tax, rate, new Date().toISOString()]);
+    back(res, `บันทึกปันผล ${symbol} ${net.toFixed(2)} USD แล้ว`);
+  });
+
+  post("/me/dividend/:id/delete", async (req, res, back) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) throw fail("ไม่พบรายการ");
+    await pool.query(`DELETE FROM mine.my_dividends WHERE id=$1`, [id]);
+    back(res, "ลบรายการปันผลแล้ว");
+  });
+
+  post("/me/purified", async (req, res, back) => {
+    await ensure();
+    const r = await pool.query(`UPDATE mine.my_dividends SET purified=1 WHERE purified=0 AND purify_rate IS NOT NULL`);
+    back(res, `บันทึกว่าบริจาคชำระล้างแล้ว (${r.rowCount} รายการ)`);
+  });
+
+  post("/me/purify-rate", async (req, res, back) => {
+    const symbol = String(req.body.symbol || "").trim().toUpperCase();
+    const pct = num(req.body.pct, { allowZero: true });
+    if (!SYMBOL_RE.test(symbol) || pct == null || pct > 20) throw fail("ใส่สัดส่วนเป็น % เช่น 1.5 (ไม่เกิน 20%)");
+    await ensure();
+    const s = await getSettings();
+    await setMeta(pool, "purify_rates", { ...s.purify_rates, [symbol]: pct / 100 });
+    const r = await pool.query(`UPDATE mine.my_dividends SET purify_rate=$2 WHERE symbol=$1 AND purified=0`, [symbol, pct / 100]);
+    back(res, `ตั้งสัดส่วนชำระล้าง ${symbol} = ${pct}% แล้ว (ปรับ ${r.rowCount} รายการที่ยังไม่บริจาค)`);
   });
 
   post("/me/plan", async (req, res, back) => {
@@ -345,4 +413,4 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
   return { minePortfolio, ensure, getSettings, setMeta };
 }
 
-module.exports = { register, applyTrade, makeAdvice, monthsToGoal, satellitePicks, dcaSplit, planOptions, twrOf };
+module.exports = { register, applyTrade, makeAdvice, monthsToGoal, satellitePicks, dcaSplit, planOptions, twrOf, dividendSummary };

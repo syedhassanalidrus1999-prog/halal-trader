@@ -20,7 +20,8 @@
     <div class="<%= fmt.cls(d.dayAbs) %>" style="font-weight:500">วันนี้ <%= fmt.signed(d.dayAbs) %> USD (<%= fmt.pct(d.dayPct) %>)</div>
   </div>
   <div class="small" style="text-align:right">ต้นทุน <b><%= fmt.money(d.cost) %></b> USD<br>
-    กำไร/ขาดทุน <b class="<%= fmt.cls(d.profit) %>"><%= fmt.signed(d.profit) %> USD (<%= fmt.pct(d.profitPct) %>)</b></div>
+    กำไร/ขาดทุน<%= d.div.totalNet ? " (รวมปันผล)" : "" %> <b class="<%= fmt.cls(d.profit) %>"><%= fmt.signed(d.profit) %> USD (<%= fmt.pct(d.profitPct) %>)</b>
+    <% if (d.div.pending >= 0.01) { %><br>รวมเงินปันผลรอลงทุน <b><%= fmt.money(d.div.pending) %></b> USD<% } %></div>
 </div>
 
 <section class="panel goal" aria-label="ความคืบหน้าสู่เป้าหมาย">
@@ -112,6 +113,7 @@
       <label>ราคาต่อหุ้น (USD)<input name="price" inputmode="decimal" required placeholder="0.00"></label>
       <label>ค่าธรรมเนียม (USD)<input name="fee" inputmode="decimal" value="0"></label>
       <label>วันที่<input name="date" type="date" value="<%= d.today %>" required></label>
+      <% if (d.div.pending >= 0.01) { %><label class="chk"><input type="checkbox" name="use_div" value="1" checked> ใช้เงินปันผลค้าง <%= fmt.money(d.div.pending) %> USD ด้วย (เฉพาะซื้อ)</label><% } %>
       <button type="submit" class="btn">บันทึก</button>
       <datalist id="symList"><% d.symbols.forEach(s => { %><option value="<%= s %>"><% }) %></datalist>
     </form>
@@ -155,6 +157,51 @@
         <% if (!d.holdings.length) { %><tr><td colspan="11" class="muted">ยังไม่มีหุ้นในพอร์ต บันทึกการซื้อด้านบนได้เลย</td></tr><% } %>
       </tbody>
     </table>
+  </div>
+</section>
+
+<section class="panel" id="dividends">
+  <div class="panel-head"><h2>ปันผล</h2><span class="small muted">บันทึกยอดที่เข้าบัญชีจริงหลังหักภาษี ดูได้ในประวัติรายการของแอป</span></div>
+  <div class="panel-body">
+    <div class="divstats">
+      <div><div class="lbl">ปันผลสะสม (สุทธิ)</div><div class="val"><%= fmt.money(d.div.totalNet) %> <small>USD</small></div></div>
+      <div><div class="lbl">ปีนี้</div><div class="val"><%= fmt.money(d.div.yearNet) %> <small>USD</small></div></div>
+      <div><div class="lbl">รอลงทุน</div><div class="val"><%= fmt.money(d.div.pending) %> <small>USD</small></div></div>
+      <div><div class="lbl">ชำระล้างที่ควรบริจาค</div><div class="val"><%= d.fx ? fmt.money(d.div.purifyDue * d.fx, 0) : "–" %> <small>บาท</small></div>
+        <% if (d.div.purifyDue > 0) { %><form method="post" action="/me/purified" onsubmit="return confirm('บันทึกว่าบริจาคชำระล้างแล้ว?')"><button class="linkbtn">บันทึกว่าบริจาคแล้ว</button></form><% } %></div>
+    </div>
+    <form method="post" action="/me/dividend" class="tform" style="margin-top:14px">
+      <span class="small" style="align-self:center"><b>บันทึกปันผล</b></span>
+      <label>หุ้น/ETF<input name="symbol" list="symList" required value="<%= d.dcaTarget %>"></label>
+      <label>ยอดที่ได้รับ (USD)<input name="net_usd" inputmode="decimal" required placeholder="0.00"></label>
+      <label>ภาษีที่ถูกหัก (USD)<input name="tax_usd" inputmode="decimal" value="0"></label>
+      <label>วันที่<input name="date" type="date" value="<%= d.today %>" required></label>
+      <button type="submit" class="btn">บันทึก</button>
+    </form>
+  </div>
+  <div class="tbl-wrap" style="border-top:1px solid var(--line-2)">
+    <table>
+      <thead><tr><th>วันที่</th><th>หุ้น</th><th class="num">ได้รับ (USD)</th><th class="num">ภาษี</th><th class="num">ชำระล้าง</th><th>สถานะ</th><th></th></tr></thead>
+      <tbody>
+        <% d.divRows.forEach(r => { const g = (r.net_usd || 0) + (r.tax_usd || 0); %><tr>
+          <td><%= fmt.thDate(r.date) %></td><td><b><%= r.symbol %></b></td>
+          <td class="num"><%= fmt.money(r.net_usd, 4) %></td><td class="num"><%= fmt.money(r.tax_usd, 4) %></td>
+          <td class="num"><%= r.purify_rate == null ? "ยังไม่ทราบ" : `${(r.purify_rate * 100).toFixed(2)}% (${fmt.money(g * r.purify_rate, 4)})` %></td>
+          <td class="small"><%= r.reinvested ? "ลงทุนแล้ว" : "รอลงทุน" %><%= r.purified ? " · บริจาคแล้ว" : "" %></td>
+          <td class="num"><form method="post" action="/me/dividend/<%= r.id %>/delete" onsubmit="return confirm('ลบรายการนี้?')"><button class="linkbtn">ลบ</button></form></td>
+        </tr><% }) %>
+        <% if (!d.divRows.length) { %><tr><td colspan="7" class="muted">ยังไม่มีรายการ SPUS จ่ายปันผลทุกเดือน ราวปลายเดือน</td></tr><% } %>
+      </tbody>
+    </table>
+  </div>
+  <div class="panel-body" style="border-top:1px solid var(--line-2)">
+    <form method="post" action="/me/purify-rate" class="tform compact">
+      <span class="small">สัดส่วนชำระล้างของกองทุน (ดูจากเว็บไซต์ผู้ออกกองทุน เช่น SP Funds)<% const pr = d.settings.purify_rates; if (Object.keys(pr).length) { %> · ตอนนี้: <%= Object.entries(pr).map(([k, v]) => `${k} ${(v * 100).toFixed(2)}%`).join(", ") %><% } %></span>
+      <label>กองทุน<input name="symbol" value="<%= d.dcaTarget %>" style="width:100px"></label>
+      <label>สัดส่วน (%)<input name="pct" inputmode="decimal" required placeholder="เช่น 1.5" style="width:100px"></label>
+      <button type="submit" class="btn ghost">ตั้งค่า</button>
+    </form>
+    <p class="small muted" style="margin:6px 0 0">หุ้นรายตัวใช้สัดส่วนรายได้ต้องห้ามจากผลคัดกรองให้อัตโนมัติ · คิดจากปันผลก่อนหักภาษี · ควรยืนยันวิธีคิดกับผู้รู้ที่คุณเชื่อถือ</p>
   </div>
 </section>
 
@@ -223,6 +270,7 @@
     f.symbol.value = p.symbol || "";
     f.qty.value = p.qty != null ? p.qty : "";
     f.price.value = "";
+    if (f.use_div) f.use_div.checked = !!p.useDiv || p.side === "BUY";
     document.getElementById("trade").scrollIntoView({ behavior: "smooth", block: "start" });
     (p.qty != null ? f.price : f.qty).focus({ preventScroll: true });
   }));

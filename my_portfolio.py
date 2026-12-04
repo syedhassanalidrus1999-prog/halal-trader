@@ -114,10 +114,11 @@ class Snapshot:
     dca_thb: float
     advice: list[dict] = field(default_factory=list)
     eta: dict = field(default_factory=dict)
+    cash_usd: float = 0.0           # dividends received and not yet reinvested
 
     @property
     def total_usd(self) -> float:
-        return sum(p.value for p in self.positions)
+        return sum(p.value for p in self.positions) + self.cash_usd
 
     @property
     def total_thb(self) -> float:
@@ -136,7 +137,8 @@ def _price_on(closes: pd.Series, d: date) -> float:
     return float(s.iloc[-1])
 
 
-def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[str]], list[ScreenResult]]) -> Snapshot:
+def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[str]], list[ScreenResult]],
+                   cash_usd: float = 0.0) -> Snapshot:
     closes = closes.sort_index().ffill()
     prices = closes.drop(columns=[FX_SYMBOL, "GC=F"], errors="ignore").dropna(how="all")
     asof = (prices.index[-1] if not prices.empty else closes[FX_SYMBOL].dropna().index[-1]).date()
@@ -160,7 +162,7 @@ def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[st
             status = scr.status.value if scr else Status.NEEDS_REVIEW.value
         positions.append(Position(s, qty, est, price, float(h.get("cost_usd") or 0), status, s in funds, scr))
 
-    snap = Snapshot(asof, fx, positions, float(cfg["goal_thb"]), float(cfg["dca_thb"]))
+    snap = Snapshot(asof, fx, positions, float(cfg["goal_thb"]), float(cfg["dca_thb"]), cash_usd=cash_usd)
     snap.eta = {k: months_to_goal(snap.total_thb, snap.goal_thb, snap.dca_thb, r) for k, r in GROWTH_CASES.items()}
     snap.advice = make_advice(snap, cfg)
     return snap
@@ -169,7 +171,7 @@ def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[st
 def make_advice(snap: Snapshot, cfg: dict) -> list[dict]:
     out = []
     target = cfg["dca_target"].upper()
-    total = snap.total_usd or 1
+    total = (snap.total_usd - snap.cash_usd) or 1
     freed = 0.0
     for p in snap.positions:
         why = "; ".join(p.screen.reasons) if p.screen and p.screen.reasons else ""
@@ -303,7 +305,9 @@ def cmd_run(a, fetch=None, screen_fn=None) -> int:
     cfg["satellite_pct"] = st.get("satellite_pct") or 0
     syms = sorted({h["symbol"] for h in cfg["holdings"]})
     closes = fetch(syms + [FX_SYMBOL, "GC=F"])
-    snap = build_snapshot(cfg, closes, screen_fn)
+    pending = (st.scalar("SELECT COALESCE(SUM(net_usd), 0) FROM my_dividends WHERE reinvested=0") or 0) \
+        if st.has_table("my_dividends") else 0
+    snap = build_snapshot(cfg, closes, screen_fn, cash_usd=float(pending))
     save(st, snap, cfg)
     print_snapshot(snap)
     import notifier
