@@ -1,0 +1,9 @@
+{
+  "note": "Used once to fill an empty gold table; after that, edit lots on the /gold page.",
+  "lots": [
+    { "label": "ไม้ที่ 1", "weight_baht": 5, "cost_thb": 397350 },
+    { "label": "ไม้ที่ 2", "weight_baht": 5, "cost_thb": 407900 },
+    { "label": "ไม้ที่ 3", "weight_baht": 2.555911, "cost_thb": 200000 }
+  ],
+  "calib": { "price": 60200, "at": "2026-12-04" }
+}

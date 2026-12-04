@@ -345,8 +345,8 @@ app.get("/m/:market", async (req, res, next) => {
 });
 
 // ---------------------------------------------------------------- my real portfolio (routes in mine.js)
-const mine = require("./mine");
-mine.register(app, { pool, quotes, fmt, avatarColor, tableExists, meta });
+const mineApi = require("./mine").register(app, { pool, quotes, fmt, avatarColor, tableExists, meta });
+require("./gold").register(app, { pool, quotes, fmt, tableExists, meta, mine: mineApi });
 
 app.use((err, req, res, next) => {
   console.error(err);

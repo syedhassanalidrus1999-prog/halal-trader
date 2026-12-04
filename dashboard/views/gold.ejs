@@ -1,0 +1,195 @@
+<%- include("_header", { title: "ทองของฉัน", active: "gold" }) %>
+<% const s = g.sum; const b = (x) => fmt.money(x, 0);
+   const gw = (w) => `${Number(w).toLocaleString("en-US", { maximumFractionDigits: 4 })} บาท`;
+   const lvl = { ok: ["ปกติ", "ทองไม่เกิน 20% ของทั้งหมด กระจายความเสี่ยงได้ดี"],
+                 high: ["ค่อนข้างสูง", "ทองเกิน 20% ถ้าทองลงต่อจะกระทบเงินออมโดยรวมพอสมควร"],
+                 very: ["กระจุกมาก", "ทองเกินครึ่งของทั้งหมด ควรพิจารณาค่อยๆ กระจาย โดยเฉพาะเงินใหม่"] }; %>
+
+<div class="pagehead">
+  <h1><span class="mkt">จริง</span>ทองของฉัน</h1>
+  <div class="livebar"><span class="dot <%= g.source === 'auto' ? '' : 'off' %>"></span><%= g.source === "auto"
+    ? `ประมาณจากราคาทองโลก ${fmt.time(g.quoteTime)} น.`
+    : g.source === "manual" ? `ใช้ราคาที่กรอกจากแอป ${fmt.thDate(g.calib.at)}` : "ยังไม่มีราคา" %></div>
+</div>
+
+<% if (flash) { %><div class="flash <%= flash.ok ? 'ok' : 'bad' %>" role="status"><%= flash.text %></div><% } %>
+
+<% if (!s) { %>
+  <section class="panel"><div class="panel-body">ยังไม่มีราคาทอง กรอกราคารับซื้อจากแอปด้านล่างก่อน</div></section>
+<% } else { %>
+<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+  <div>
+    <div class="muted small">มูลค่าทองตอนนี้</div>
+    <div style="font-size:32px;font-weight:600;letter-spacing:-.01em;line-height:1.2"><%= b(s.value) %> <span class="muted" style="font-size:14px;font-weight:500">บาท</span></div>
+    <div class="small"><%= gw(s.weight) %> <span class="muted">(<%= fmt.money(s.grams, 1) %> กรัม) · ต้นทุน <%= b(s.cost) %> บาท</span></div>
+    <div class="<%= fmt.cls(s.pnl) %>" style="font-weight:500">ขาดทุน/กำไร <%= fmt.signed(s.pnl, 0) %> บาท (<%= fmt.pct(s.pnlPct) %>)</div>
+  </div>
+  <div class="small" style="text-align:right">
+    ราคารับซื้อทองแท่ง <b style="font-size:18px"><%= b(g.price) %></b> บาท/บาททอง
+    <% if (g.dayPct != null) { %><span class="<%= fmt.cls(g.dayPct) %>">(<%= fmt.pct(g.dayPct) %> วันนี้)</span><% } %><br>
+    <% if (g.spot) { %><span class="muted">ทองโลก $<%= fmt.money(g.spot) %>/ออนซ์ · 1 USD = <%= fmt.money(g.fx) %> บาท</span><% } %>
+  </div>
+</div>
+
+<section class="panel goal" aria-label="ระยะห่างถึงจุดเท่าทุน">
+  <div class="goal-top">
+    <div>จุดเท่าทุน <b><%= b(s.breakeven) %></b> บาท/บาททอง</div>
+    <div class="small muted">ราคาตอนนี้ <b style="color:var(--text)"><%= b(g.price) %></b> · ต้องขึ้นอีก <b style="color:var(--text)"><%= fmt.pctAbs(s.needPct) %></b></div>
+  </div>
+  <div class="goalbar gold" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<%= Math.round(Math.min(g.price / s.breakeven, 1) * 100) %>"><span style="width:<%= (Math.min(g.price / s.breakeven, 1) * 100).toFixed(1) %>%"></span></div>
+  <form method="post" action="/gold/price" class="tform compact" style="margin-top:12px">
+    <span class="small muted">ราคาไม่ตรงกับแอป? กรอกราคารับซื้อทองแท่งจากแอป แล้วระบบจะปรับให้ตรง<% if (g.calib) { %> (ล่าสุด <%= b(g.calib.price) %> เมื่อ <%= fmt.thDate(g.calib.at) %>)<% } %></span>
+    <label>ราคารับซื้อ (บาท/บาททอง)<input name="price" inputmode="numeric" required placeholder="<%= Math.round(g.price) %>"></label>
+    <button type="submit" class="btn">อัปเดตราคา</button>
+  </form>
+</section>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head">
+      <div class="legend"><span style="--c:#b8860b">ราคารับซื้อ (ประมาณ ย้อนหลัง 1 ปี)</span><span style="--c:var(--down)">จุดเท่าทุนของคุณ</span></div>
+    </div>
+    <div class="panel-body"><div class="chart-box">
+      <% if (g.hist.length) { %><canvas id="gchart" role="img" aria-label="ราคาทองย้อนหลังเทียบจุดเท่าทุน"></canvas>
+      <% } else { %><p class="muted small">ดึงราคาย้อนหลังไม่ได้ตอนนี้</p><% } %>
+    </div></div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>ถ้าราคาทองไปถึง…</h2></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th class="num">ราคารับซื้อ</th><th class="num">ต้องขึ้นอีก</th><th class="num">มูลค่าทอง</th><th class="num">กำไร/ขาดทุน</th></tr></thead>
+        <tbody>
+          <% g.scen.forEach(x => { %><tr<%- x.even ? ' class="hl"' : '' %>>
+            <td class="num"><b><%= b(x.price) %></b><%= x.now ? " (ตอนนี้)" : x.even ? " (เท่าทุน)" : "" %></td>
+            <td class="num"><%= x.now ? "–" : fmt.pctAbs(x.needPct) %></td>
+            <td class="num"><%= b(x.value) %></td>
+            <td class="num <%= fmt.cls(Math.round(x.pnl)) %>"><%= Math.abs(x.pnl) < 1 ? "0" : fmt.signed(x.pnl, 0) %></td>
+          </tr><% }) %>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<% } %>
+
+<section class="panel">
+  <div class="panel-head"><h2>ทองที่ถือ (<%= g.lots.length %> ไม้)</h2><span class="small muted">กำไรขาดทุนอาจต่างจากแอปเล็กน้อย เพราะระบบใช้ราคาเดียวกันทุกไม้</span></div>
+  <div class="tbl-wrap">
+    <table class="holdings">
+      <thead><tr><th>ไม้</th><th class="num">น้ำหนัก</th><th class="num">ราคาซื้อเฉลี่ย/บาททอง</th><th class="num">ต้นทุน</th><th class="num">มูลค่าตอนนี้</th><th class="num">กำไร/ขาดทุน</th><th class="num">ต้องขึ้นอีก</th><th></th></tr></thead>
+      <tbody>
+        <% (s ? s.rows : g.lots).forEach((l, i) => { %>
+        <tr>
+          <td><b><%= l.label %></b><% if (l.bought_on) { %><div class="small muted"><%= fmt.thDate(l.bought_on) %></div><% } %></td>
+          <td class="num"><%= gw(l.weight_baht) %><div class="small muted"><%= fmt.money(l.weight_baht * g.BAHT_GRAM, 2) %> กรัม</div></td>
+          <td class="num"><%= b(l.cost_thb / l.weight_baht) %></td>
+          <td class="num"><%= b(l.cost_thb) %></td>
+          <td class="num"><%= s ? b(l.value) : "–" %></td>
+          <td class="num"><% if (s) { %><span class="pill <%= fmt.cls(l.pnl) %>"><%= fmt.signed(l.pnl, 0) %> (<%= fmt.pct(l.pnlPct) %>)</span><% } %></td>
+          <td class="num"><%= s && l.pnl < 0 ? fmt.pctAbs(l.avg / g.price - 1) : "–" %></td>
+          <td class="num"><button type="button" class="linkbtn" aria-expanded="false" data-edit="glot<%= i %>">แก้</button></td>
+        </tr>
+        <tr class="editrow" id="glot<%= i %>" hidden><td colspan="8">
+          <form method="post" action="/gold/lot/<%= l.id %>" class="tform compact">
+            <label>ชื่อ<input name="label" value="<%= l.label %>" style="width:120px"></label>
+            <label>น้ำหนัก<input name="weight" inputmode="decimal" value="<%= l.weight_baht %>" required></label>
+            <label>หน่วย<select name="unit"><option value="baht">บาท</option><option value="gram">กรัม</option></select></label>
+            <label>ราคารวมที่จ่าย (บาท)<input name="cost_thb" inputmode="decimal" value="<%= l.cost_thb %>" required></label>
+            <label>วันที่ซื้อ<input name="bought_on" type="date" value="<%= l.bought_on || '' %>"></label>
+            <button type="submit" class="btn">บันทึก</button>
+            <span class="small muted">ใส่น้ำหนัก 0 เพื่อลบไม้นี้ (เช่น ขายไปแล้ว)</span>
+          </form>
+        </td></tr>
+        <% }) %>
+        <% if (s) { %><tr class="total"><td><b>รวม</b></td><td class="num"><b><%= gw(s.weight) %></b></td><td class="num"><b><%= b(s.breakeven) %></b></td>
+          <td class="num"><b><%= b(s.cost) %></b></td><td class="num"><b><%= b(s.value) %></b></td>
+          <td class="num"><b class="<%= fmt.cls(s.pnl) %>"><%= fmt.signed(s.pnl, 0) %> (<%= fmt.pct(s.pnlPct) %>)</b></td>
+          <td class="num"><b><%= fmt.pctAbs(s.needPct) %></b></td><td></td></tr><% } %>
+      </tbody>
+    </table>
+  </div>
+  <div class="panel-body" style="border-top:1px solid var(--line-2)">
+    <form method="post" action="/gold/lot" class="tform">
+      <span class="small" style="align-self:center"><b>เพิ่มไม้ใหม่</b></span>
+      <label>ชื่อ<input name="label" placeholder="ไม้ที่ <%= g.lots.length + 1 %>" style="width:120px"></label>
+      <label>น้ำหนัก<input name="weight" inputmode="decimal" required placeholder="0"></label>
+      <label>หน่วย<select name="unit"><option value="baht">บาท</option><option value="gram">กรัม</option></select></label>
+      <label>ราคารวมที่จ่าย (บาท)<input name="cost_thb" inputmode="decimal" required placeholder="0"></label>
+      <label>วันที่ซื้อ<input name="bought_on" type="date" value="<%= g.today %>"></label>
+      <button type="submit" class="btn">เพิ่ม</button>
+    </form>
+  </div>
+</section>
+
+<% if (s) { const a = g.alloc, z = g.zakat; %>
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h2>ทองคิดเป็นกี่ % ของทั้งหมด</h2></div>
+    <div class="panel-body">
+      <div class="allocbar" role="img" aria-label="สัดส่วนทอง <%= Math.round(a.pct * 100) %>%">
+        <span style="width:<%= (a.gold / a.total * 100).toFixed(1) %>%;background:#c9a227"></span>
+        <span style="width:<%= (a.stocks / a.total * 100).toFixed(1) %>%;background:var(--s-ours)"></span>
+        <span style="width:<%= (a.other / a.total * 100).toFixed(1) %>%;background:#b8bec8"></span>
+      </div>
+      <div class="legend" style="margin:10px 0 12px">
+        <span style="--c:#c9a227">ทอง <%= b(a.gold) %> (<%= fmt.ratio(a.gold / a.total) %>)</span>
+        <span style="--c:var(--s-ours)">หุ้น <%= b(a.stocks) %> (<%= fmt.ratio(a.stocks / a.total) %>)</span>
+        <span style="--c:#b8bec8">อื่นๆ <%= b(a.other) %> (<%= fmt.ratio(a.other / a.total) %>)</span>
+      </div>
+      <p style="margin:0 0 4px"><span class="status <%= a.level === 'ok' ? 'COMPLIANT' : a.level === 'high' ? 'NEEDS_REVIEW' : 'NOT_COMPLIANT' %>"><%= lvl[a.level][0] %></span>
+        ทอง <b><%= fmt.ratio(a.pct) %></b> · <%= lvl[a.level][1] %></p>
+      <% if (!a.known) { %><p class="small muted" style="margin:0 0 8px">ยังไม่รวมเงินฝากและทรัพย์สินอื่น กรอกตัวเลขคร่าวๆ ด้านล่าง แล้ว % จะแม่นขึ้น</p><% } %>
+      <form method="post" action="/gold/other" class="tform compact">
+        <label>เงินฝาก กองทุน และทรัพย์สินอื่น (ไม่รวมบ้าน) โดยประมาณ<input name="other_thb" inputmode="numeric" value="<%= a.known ? Math.round(a.other) : '' %>" placeholder="เช่น 300000" style="width:200px"></label>
+        <button type="submit" class="btn">บันทึก</button>
+      </form>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>ซะกาตทอง (ประมาณ)</h2></div>
+    <div class="panel-body">
+      <% if (z.due) { %>
+        <div style="font-size:24px;font-weight:600"><%= b(z.amount) %> <span class="muted" style="font-size:14px;font-weight:500">บาท</span></div>
+        <p class="small" style="margin:6px 0">ทองบริสุทธิ์ราว <%= fmt.money(z.pureGrams, 1) %> กรัม เกินนิศอบ <%= z.nisabGrams %> กรัม คิด 2.5% ของมูลค่าปัจจุบัน</p>
+      <% } else { %>
+        <p style="margin:0">ทองบริสุทธิ์ราว <%= fmt.money(z.pureGrams, 1) %> กรัม ยังไม่ถึงนิศอบ <%= z.nisabGrams %> กรัม</p>
+      <% } %>
+      <p class="small muted" style="margin:6px 0 0">จ่ายเมื่อถือครบหนึ่งปีจันทรคติ โดยคิดจากมูลค่า ณ วันครบรอบ ไม่ใช่ราคาที่ซื้อมา ระบบใช้ทอง 96.5% ในการคำนวณ ควรยืนยันวิธีคิดกับผู้รู้ที่คุณเชื่อถือ</p>
+    </div>
+  </section>
+</div>
+<% } %>
+
+<p class="small muted" style="margin-top:14px">ราคาเป็นค่าประมาณจากราคาทองโลกและค่าเงินบาท ปรับเทียบกับราคาที่คุณกรอกจากแอป อาจต่างจากราคาประกาศจริงเล็กน้อย · ไม่ใช่คำแนะนำการลงทุน</p>
+
+<script>
+(function () {
+  document.querySelectorAll("[data-edit]").forEach((btn) => btn.addEventListener("click", () => {
+    const row = document.getElementById(btn.dataset.edit);
+    row.hidden = !row.hidden; btn.setAttribute("aria-expanded", String(!row.hidden));
+    if (!row.hidden) row.querySelector("input[name=weight]").focus();
+  }));
+  const el = document.getElementById("gchart");
+  if (!el) return;
+  const h = <%- JSON.stringify(g.hist.map((x) => [x.d, Math.round(x.p)])) %>;
+  const be = <%- JSON.stringify(s ? Math.round(s.breakeven) : null) %>;
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const TH = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+  const lab = (d) => { const [y, m, dd] = d.split("-").map(Number); return `${dd} ${TH[m - 1]} ${String(y + 543).slice(2)}`; };
+  new Chart(el, {
+    type: "line",
+    data: { labels: h.map((x) => lab(x[0])), datasets: [
+      { label: "ราคารับซื้อ", data: h.map((x) => x[1]), borderColor: "#b8860b", backgroundColor: "rgba(201,162,39,.10)", fill: true, pointRadius: 0, borderWidth: 2, tension: 0.15 },
+      { label: "จุดเท่าทุน", data: h.map(() => be), borderColor: css("--down"), borderDash: [6, 4], pointRadius: 0, borderWidth: 1.6 },
+    ] },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${x.raw.toLocaleString("en-US")} บาท` } } },
+      scales: { x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 24, color: "#9aa1ad" } },
+                y: { grid: { color: "#f0f1f4" }, ticks: { color: "#9aa1ad", callback: (v) => (v / 1000).toLocaleString("en-US") + "k" } } },
+    },
+  });
+})();
+</script>
+</main></div></body></html>

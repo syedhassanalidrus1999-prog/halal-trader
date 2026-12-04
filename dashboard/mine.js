@@ -2,6 +2,8 @@
 // Holdings live in mine.my_holdings and are changed here; my_portfolio.py (cron) screens them and saves daily snapshots.
 // Nothing here places orders at a broker.
 
+const { num, fail, poster, flashFrom } = require("./forms");
+
 const DEFAULT_FUNDS = ["SPUS", "HLAL", "MNZL"];
 const SYMBOL_RE = /^[A-Z0-9][A-Z0-9.\-]{0,14}$/;
 const TH_MONTH = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
@@ -73,8 +75,6 @@ const DDL = [
 ];
 
 function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
-  const express = require("express");
-  const form = express.urlencoded({ extended: false, limit: "10kb" });
 
   async function ensure(client = pool) { for (const sql of DDL) await client.query(sql); }
 
@@ -199,26 +199,8 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
   }
 
   // ---------------------------------------------------------------- write routes
-  function sameOrigin(req) {
-    const src = req.get("origin") || req.get("referer");
-    if (!src) return true;
-    try { return new URL(src).host === req.get("host"); } catch { return false; }
-  }
-  const back = (res, msg, ok = true) => res.redirect(303, `/me?${ok ? "ok" : "err"}=${encodeURIComponent(msg)}`);
-  function num(v, { min = 0, allowZero = false } = {}) {
-    const x = Number(String(v ?? "").replace(/,/g, "").trim());
-    if (!Number.isFinite(x) || x < min || (!allowZero && x === 0)) return null;
-    return x;
-  }
-  function post(path, handler) {
-    app.post(path, form, async (req, res, next) => {
-      if (!sameOrigin(req)) return res.status(403).send("Forbidden");
-      try { await handler(req, res); } catch (e) { if (e.userMessage) back(res, e.userMessage, false); else next(e); }
-    });
-  }
-  const fail = (m) => Object.assign(new Error(m), { userMessage: m });
-
-  post("/me/trade", async (req, res) => {
+  const post = poster(app, "/me");
+  post("/me/trade", async (req, res, back) => {
     const side = req.body.side === "SELL" ? "SELL" : "BUY";
     const symbol = String(req.body.symbol || "").trim().toUpperCase();
     const qty = num(req.body.qty), price = num(req.body.price), fee = num(req.body.fee || 0, { allowZero: true });
@@ -251,7 +233,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
   });
 
-  post("/me/holding", async (req, res) => {
+  post("/me/holding", async (req, res, back) => {
     const symbol = String(req.body.symbol || "").trim().toUpperCase();
     const qty = num(req.body.qty, { allowZero: true }), cost = num(req.body.cost_usd, { allowZero: true });
     if (!SYMBOL_RE.test(symbol)) throw fail("ชื่อหุ้นไม่ถูกต้อง");
@@ -264,7 +246,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     back(res, qty === 0 ? `ลบ ${symbol} ออกจากพอร์ตแล้ว` : `แก้ยอด ${symbol} แล้ว`);
   });
 
-  post("/me/settings", async (req, res) => {
+  post("/me/settings", async (req, res, back) => {
     const goal = num(req.body.goal_thb), dca = num(req.body.dca_thb, { allowZero: true });
     const target = String(req.body.dca_target || "").trim().toUpperCase();
     if (goal == null || dca == null) throw fail("เป้าหมายต้องมากกว่า 0 และเงิน DCA ต้องเป็น 0 ขึ้นไป");
@@ -282,10 +264,11 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     try {
       const d = await minePortfolio();
       if (!d) return res.render("empty", { market: { key: "me", short: "จริง", name: "พอร์ตของฉัน" }, fmt, active: "me" });
-      res.render("me", { d, fmt, active: "me", flash: req.query.ok ? { ok: true, text: String(req.query.ok) }
-        : req.query.err ? { ok: false, text: String(req.query.err) } : null });
+      res.render("me", { d, fmt, active: "me", flash: flashFrom(req.query) });
     } catch (e) { next(e); }
   });
+
+  return { minePortfolio, ensure, getSettings, setMeta };
 }
 
 module.exports = { register, applyTrade, makeAdvice, monthsToGoal };

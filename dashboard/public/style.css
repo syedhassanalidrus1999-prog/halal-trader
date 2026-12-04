@@ -169,6 +169,11 @@ table.holdings td { padding-top: 9px; padding-bottom: 9px; }
 .seg input:checked + span { background: var(--s-ours); color: #fff; font-weight: 500; }
 .seg input[value=SELL]:checked + span { background: var(--down); }
 .seg input:focus-visible + span { outline: 2px solid var(--s-ours); outline-offset: 1px; }
+.goalbar.gold > span { background: #c9a227; }
+.allocbar { display: flex; height: 14px; border-radius: 99px; overflow: hidden; background: #edf0f3; }
+.allocbar > span { height: 100%; }
+tr.hl td { background: #fff8e6; }
+tr.total td { border-top: 2px solid var(--line); }
 tr.editrow td { background: #fafbfc; white-space: normal; }
 @media (max-width: 760px) { .tform input, .tform input[name=symbol], .tform input[type=date] { width: 100%; } .tform label { flex: 1 1 40%; } }
 
