@@ -32,8 +32,51 @@ function applyTrade(h, t) {
   return { qty: left < 1e-6 ? 0 : left, cost: left < 1e-6 ? 0 : cost0 - soldCost, realized: t.qty * t.price - t.fee - soldCost };
 }
 
+/** Holdings that may receive the "satellite" part of the DCA: compliant stocks below the concentration limit, lightest first. */
+function satellitePicks(holdings, settings, n = 2) {
+  return holdings.filter((h) => h.status === "COMPLIANT" && !h.isFund && h.weight < settings.max_weight_warn && h.value > 0)
+    .sort((a, b) => a.weight - b.weight).slice(0, n).map((h) => h.symbol);
+}
+
+/** Monthly buy list for a DCA amount: (1 - satellite) to the ETF, the rest split over the picks. */
+function dcaSplit(dcaThb, target, satellite, picks) {
+  if (!satellite || !picks.length) return [{ symbol: target, thb: dcaThb }];
+  const each = Math.round((dcaThb * satellite) / picks.length);
+  return [{ symbol: target, thb: dcaThb - each * picks.length }, ...picks.map((s) => ({ symbol: s, thb: each }))];
+}
+
+/** A few plans to compare. Only more money makes the goal come sooner on average; picking stocks changes risk, not the expected date. */
+function planOptions({ valueThb, goal, dca, satellite, picks, target }) {
+  const base = dca > 0 ? dca : 2000;
+  const r500 = (x) => Math.round(x / 500) * 500;
+  const mk = (id, name, amount, sat, risk, note) => {
+    const eta = (r) => monthsToGoal(valueThb, goal, amount, r);
+    return { id, name, dca: amount, satellite: sat, risk, note, split: dcaSplit(amount, target, sat, picks),
+      flat: eta(0), m6: eta(0.06), m8: eta(0.08), m10: eta(0.10),
+      current: amount === dca && sat === (satellite || 0) };
+  };
+  const out = [
+    mk("etf", "ETF ล้วน", base, 0, "ต่ำ", `ทั้งหมดเข้า ${target} กระจายความเสี่ยงหลายร้อยบริษัท`),
+    mk("more", "เพิ่มเงิน 50%", r500(base * 1.5), 0, "ต่ำ", "เร็วขึ้นเพราะเงินเข้ามากขึ้น ความเสี่ยงเท่าเดิม"),
+    mk("double", "เพิ่มเงิน 2 เท่า", base * 2, 0, "ต่ำ", "เร็วที่สุดในบรรดาแผนที่เสี่ยงต่ำ ถ้างบเดือนละเท่านี้ไหว"),
+  ];
+  if (picks.length) out.push(mk("core", "หลัก + หุ้นเสริม", base, 0.2, "ปานกลาง",
+    `80% เข้า ${target} อีก 20% เติมหุ้นที่ถืออยู่และผ่านเกณฑ์ตัวที่สัดส่วนน้อย โดยเฉลี่ยไม่ได้ถึงเร็วกว่า แต่ขึ้นลงแรงกว่า`));
+  return out;
+}
+
+/** Time-weighted return of an equity series [{total, contrib}] (deposits removed). */
+function twrOf(rows) {
+  let g = 1;
+  for (let k = 1; k < rows.length; k++) {
+    const p = rows[k - 1], r = rows[k], dep = (r.contrib ?? 0) - (p.contrib ?? 0);
+    if (p.total > 0) g *= (r.total - dep) / p.total;
+  }
+  return g - 1;
+}
+
 /** What to do this month, from current holdings + latest screening. */
-function makeAdvice({ holdings, total, settings, fx, dcaBoughtUsd }) {
+function makeAdvice({ holdings, total, settings, fx, dcaBoughtUsd, picks = [] }) {
   const out = [];
   const target = settings.dca_target;
   let freed = 0;
@@ -52,9 +95,10 @@ function makeAdvice({ holdings, total, settings, fx, dcaBoughtUsd }) {
     text: `เอาเงินที่ขายได้ (~${freed.toFixed(2)} USD) ไปซื้อ ${target}` });
   const dcaUsd = fx ? settings.dca_thb / fx : 0;
   if (settings.dca_thb > 0) {
-    if (dcaBoughtUsd >= dcaUsd * 0.9) out.push({ kind: "done", symbol: target, text: `DCA เดือนนี้: ซื้อ ${target} แล้ว ${dcaBoughtUsd.toFixed(2)} USD ✓` });
-    else out.push({ kind: "buy", symbol: target, prefill: { side: "BUY", symbol: target },
-      text: `DCA เดือนนี้: ซื้อ ${target} ${settings.dca_thb.toLocaleString("en-US")} บาท (~${dcaUsd.toFixed(2)} USD)` });
+    if (dcaBoughtUsd >= dcaUsd * 0.9) out.push({ kind: "done", symbol: target, text: `DCA เดือนนี้: ซื้อแล้ว ${dcaBoughtUsd.toFixed(2)} USD ✓` });
+    else for (const b of dcaSplit(settings.dca_thb, target, settings.satellite_pct, picks))
+      out.push({ kind: "buy", symbol: b.symbol, prefill: { side: "BUY", symbol: b.symbol },
+        text: `DCA เดือนนี้: ซื้อ ${b.symbol} ${b.thb.toLocaleString("en-US")} บาท (~${fx ? (b.thb / fx).toFixed(2) : "–"} USD)` });
   }
   for (const h of holdings) {
     const w = total ? (h.value || 0) / total : 0;
@@ -85,6 +129,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
       name: m.name || "พอร์ตของฉัน", goal_thb: Number(m.goal_thb ?? 100000), dca_thb: Number(m.dca_thb ?? 0), dca_target: target,
       funds: [...new Set([...(m.funds || DEFAULT_FUNDS), target].map((s) => s.toUpperCase()))],
       max_weight_warn: Number(m.max_weight_warn ?? 0.35), seeded: !!m.seeded,
+      satellite_pct: Number(m.satellite_pct ?? 0),
     };
   }
   async function setMeta(client, key, value) {
@@ -117,6 +162,19 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
       await setMeta(client, "seeded", true);
       await client.query("COMMIT");
     } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+  }
+
+  /** Paper test "system picks stocks" (usdca) vs "one halal ETF" (etfdca), same money. Unlocks stock picks only when clearly ahead. */
+  async function pickerScoreboard() {
+    if (!(await tableExists("usdca", "equity")) || !(await tableExists("etfdca", "equity"))) return null;
+    const q = (m) => pool.query(`SELECT date, total, contrib FROM "${m}".equity ORDER BY date`).then((r) => r.rows);
+    const [a, b] = await Promise.all([q("usdca"), q("etfdca")]);
+    const common = new Set(b.map((r) => r.date));
+    const aa = a.filter((r) => common.has(r.date)), bb = b.filter((r) => aa.some((x) => x.date === r.date));
+    if (aa.length < 2) return { days: aa.length, ready: false };
+    const sys = twrOf(aa), etf = twrOf(bb), lead = sys - etf;
+    const MIN_DAYS = 126;   // ~6 months of trading days
+    return { days: aa.length, minDays: MIN_DAYS, since: aa[0].date, sys, etf, lead, ready: aa.length >= MIN_DAYS && lead > 0.02 };
   }
 
   async function minePortfolio() {
@@ -159,10 +217,15 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     const totalThb = fx ? total * fx : null;
 
     const monthNow = bangkokToday().slice(0, 7);
+    const picks = satellitePicks(holdings, settings);
+    const dcaSyms = [settings.dca_target, ...(settings.satellite_pct ? picks : [])];
     const dcaBoughtUsd = (await pool.query(
-      `SELECT COALESCE(SUM(qty * price_usd + fee_usd), 0) AS v FROM mine.my_trades WHERE side='BUY' AND symbol=$1 AND substr(date, 1, 7)=$2`,
-      [settings.dca_target, monthNow])).rows[0].v;
-    const advice = makeAdvice({ holdings, total, settings, fx, dcaBoughtUsd: Number(dcaBoughtUsd) });
+      `SELECT COALESCE(SUM(qty * price_usd + fee_usd), 0) AS v FROM mine.my_trades WHERE side='BUY' AND symbol = ANY($1) AND substr(date, 1, 7)=$2`,
+      [dcaSyms, monthNow])).rows[0].v;
+    const advice = makeAdvice({ holdings, total, settings, fx, dcaBoughtUsd: Number(dcaBoughtUsd), picks });
+    const plans = totalThb == null ? [] : planOptions({ valueThb: totalThb, goal: settings.goal_thb, dca: settings.dca_thb,
+      satellite: settings.satellite_pct, picks, target: settings.dca_target });
+    const scoreboard = await pickerScoreboard();
 
     const goal = settings.goal_thb, dca = settings.dca_thb;
     const eta = totalThb == null ? { flat: null, avg: null }
@@ -195,6 +258,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
       quoteTime: liveCount ? new Date(Math.max(...Object.values(live).map((q) => +q.time || 0))) : null,
       chart: { labels, actual: a, flat, avg, goal }, today: bangkokToday(),
       symbols: [...new Set([...holdings.map((h) => h.symbol), settings.dca_target])],
+      plans, picks, scoreboard, etaLabel, thMonthFrom: (n) => (n == null ? "–" : thMonth(addMonthKey(monthNow, n))),
     };
   }
 
@@ -246,6 +310,16 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     back(res, qty === 0 ? `ลบ ${symbol} ออกจากพอร์ตแล้ว` : `แก้ยอด ${symbol} แล้ว`);
   });
 
+  post("/me/plan", async (req, res, back) => {
+    const dca = num(req.body.dca_thb, { allowZero: true });
+    const sat = Number(req.body.satellite_pct);
+    if (dca == null || ![0, 0.2].includes(sat)) throw fail("แผนไม่ถูกต้อง");
+    await ensure();
+    await setMeta(pool, "dca_thb", dca);
+    await setMeta(pool, "satellite_pct", sat);
+    back(res, `เปลี่ยนเป็นแผน DCA เดือนละ ${dca.toLocaleString("en-US")} บาท${sat ? " (ETF 80% + หุ้นเสริม 20%)" : " เข้า ETF ทั้งหมด"} แล้ว`);
+  });
+
   post("/me/settings", async (req, res, back) => {
     const goal = num(req.body.goal_thb), dca = num(req.body.dca_thb, { allowZero: true });
     const target = String(req.body.dca_target || "").trim().toUpperCase();
@@ -271,4 +345,4 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
   return { minePortfolio, ensure, getSettings, setMeta };
 }
 
-module.exports = { register, applyTrade, makeAdvice, monthsToGoal };
+module.exports = { register, applyTrade, makeAdvice, monthsToGoal, satellitePicks, dcaSplit, planOptions, twrOf };

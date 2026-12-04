@@ -59,6 +59,46 @@
   </section>
 </div>
 
+<% if (d.plans.length) { const sb = d.scoreboard; %>
+<section class="panel" id="plans">
+  <div class="panel-head"><h2>ตัวเลือกแผน</h2><span class="small muted">ถึงเป้า <%= fmt.money(d.goal, 0) %> บาท · คิดที่ผลตอบแทนเฉลี่ย 8%/ปี (ช่วง 6–10%)</span></div>
+  <div class="panel-body">
+    <div class="plans">
+      <% d.plans.forEach(p => { %>
+      <div class="plan <%= p.current ? 'current' : '' %>">
+        <div class="plan-top"><b><%= p.name %></b><span class="risk r-<%= p.risk === 'ต่ำ' ? 'low' : 'mid' %>">เสี่ยง<%= p.risk %></span></div>
+        <div class="plan-eta"><%= d.thMonthFrom(p.m8) %> <span class="small muted">(<%= p.m8 == null ? "–" : p.m8 + " เดือน" %>)</span></div>
+        <div class="small muted">ถ้าผลตอบแทน 6–10%/ปี: <%= p.m10 %>–<%= p.m6 %> เดือน · ตลาดนิ่ง: <%= p.flat %> เดือน</div>
+        <ul class="plan-split">
+          <% p.split.forEach(x => { %><li><span><%= x.symbol %></span><b><%= x.thb.toLocaleString("en-US") %> บาท</b></li><% }) %>
+          <li class="sum"><span>รวมต่อเดือน</span><b><%= p.dca.toLocaleString("en-US") %> บาท</b></li>
+        </ul>
+        <p class="small" style="margin:0 0 10px"><%= p.note %></p>
+        <% if (p.current) { %><span class="small" style="font-weight:600;color:var(--s-ours)">✓ ใช้แผนนี้อยู่</span>
+        <% } else { %><form method="post" action="/me/plan" onsubmit="return confirm('เปลี่ยนเป็นแผน <%= p.name %> (DCA เดือนละ <%= p.dca.toLocaleString('en-US') %> บาท)?')">
+          <input type="hidden" name="dca_thb" value="<%= p.dca %>"><input type="hidden" name="satellite_pct" value="<%= p.satellite %>">
+          <button type="submit" class="btn ghost">ใช้แผนนี้</button></form><% } %>
+      </div><% }) %>
+      <div class="plan locked">
+        <div class="plan-top"><b>หุ้นที่ระบบเลือกให้</b><span class="risk r-lock">ยังไม่เปิด</span></div>
+        <p class="small" style="margin:6px 0">ระบบจะแนะนำหุ้นรายตัวก็ต่อเมื่อพอร์ตทดลอง "ระบบเลือกหุ้นเอง" ชนะ "ETF ล้วน" ชัดเจนติดต่อกันอย่างน้อย 6 เดือน</p>
+        <% if (sb && sb.days >= 2) { %>
+          <ul class="plan-split">
+            <li><span>ระบบเลือกหุ้น</span><b class="<%= fmt.cls(sb.sys) %>"><%= fmt.pct(sb.sys) %></b></li>
+            <li><span>ETF ล้วน</span><b class="<%= fmt.cls(sb.etf) %>"><%= fmt.pct(sb.etf) %></b></li>
+            <li class="sum"><span>ส่วนต่าง</span><b class="<%= fmt.cls(sb.lead) %>"><%= fmt.pct(sb.lead) %></b></li>
+          </ul>
+          <p class="small muted" style="margin:0"><%= sb.days >= sb.minDays
+            ? `ทดสอบครบ ${sb.days} วันทำการแล้ว แต่ยังไม่ชนะ ETF ชัดเจน (ต้องนำอย่างน้อย 2%)`
+            : `ทดสอบมาแล้ว ${sb.days} จาก ${sb.minDays} วันทำการ` %></p>
+        <% } else { %><p class="small muted" style="margin:0">พอร์ตทดลองเพิ่งเริ่ม ยังไม่มีข้อมูลพอเทียบ</p><% } %>
+      </div>
+    </div>
+    <p class="small muted" style="margin:12px 0 0">แผนที่ถึงเร็วขึ้นจริงคือแผนที่ใส่เงินมากขึ้น การเลือกหุ้นรายตัวไม่ได้ทำให้ถึงเร็วกว่าโดยเฉลี่ย แค่ทำให้ผลลัพธ์แกว่งมากขึ้น ทั้งขึ้นและลง</p>
+  </div>
+</section>
+<% } %>
+
 <section class="panel" id="trade">
   <div class="panel-head"><h2>บันทึกการซื้อขาย</h2><span class="small muted">ซื้อขายในแอปโบรกเกอร์ก่อน แล้วกรอกตัวเลขจริงจากหน้ารายการคำสั่ง</span></div>
   <div class="panel-body">
