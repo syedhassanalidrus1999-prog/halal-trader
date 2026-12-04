@@ -171,7 +171,7 @@ function register(app, { pool, quotes, fmt, avatarColor, tableExists, meta }) {
     snaps.forEach((s) => actual.set(s.date.slice(0, 7), Number(s.total_thb)));
     if (totalThb != null) actual.set(monthNow, totalThb);
     const firstKey = [...actual.keys()].sort()[0] || monthNow;
-    const horizon = Math.min(Math.max((eta.flat ?? 24) + 2, 6), 36);
+    const horizon = Math.min(Math.max((eta.avg ?? eta.flat ?? 24) + 3, 6), 240);   // reach the goal on the 8% line, up to 20 years
     const labels = [], a = [], flat = [], avg = [];
     const mRate = Math.pow(1.08, 1 / 12) - 1;
     let vf = totalThb || 0, va = totalThb || 0;
