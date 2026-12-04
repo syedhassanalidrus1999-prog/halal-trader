@@ -138,7 +138,7 @@ def _price_on(closes: pd.Series, d: date) -> float:
 
 def build_snapshot(cfg: dict, closes: pd.DataFrame, screen_fn: Callable[[list[str]], list[ScreenResult]]) -> Snapshot:
     closes = closes.sort_index().ffill()
-    prices = closes.drop(columns=[FX_SYMBOL], errors="ignore").dropna(how="all")
+    prices = closes.drop(columns=[FX_SYMBOL, "GC=F"], errors="ignore").dropna(how="all")
     asof = (prices.index[-1] if not prices.empty else closes[FX_SYMBOL].dropna().index[-1]).date()
     fx = float(closes[FX_SYMBOL].dropna().iloc[-1])
     funds = set(cfg["funds"])
@@ -300,11 +300,17 @@ def cmd_run(a, fetch=None, screen_fn=None) -> int:
         seed_from_config(st, seed_cfg, closes)
         print("เริ่มพอร์ตจาก", a.config, "(ครั้งแรกครั้งเดียว ต่อจากนี้แก้ในหน้า dashboard)")
     cfg = config_from_db(st)
-    closes = fetch(sorted({h["symbol"] for h in cfg["holdings"]}) + [FX_SYMBOL])
+    cfg["satellite_pct"] = st.get("satellite_pct") or 0
+    syms = sorted({h["symbol"] for h in cfg["holdings"]})
+    closes = fetch(syms + [FX_SYMBOL, "GC=F"])
     snap = build_snapshot(cfg, closes, screen_fn)
     save(st, snap, cfg)
-    st.close()
     print_snapshot(snap)
+    import notifier
+    sent = notifier.notify_after_run(st, snap, cfg, closes, now=getattr(a, "now", None), sender=getattr(a, "sender", None))
+    if sent:
+        print("\nส่งแจ้งเตือน Telegram:", ", ".join(sent))
+    st.close()
     return 0
 
 
@@ -328,7 +334,14 @@ def main(argv=None) -> int:
     ap.add_argument("--config", default="my_portfolio.json")
     ap.add_argument("--db", default=None, help="database (default: DATABASE_URL, else mine.db)")
     a = ap.parse_args(argv)
-    return cmd_run(a) if a.command == "run" else cmd_status(a)
+    if a.command == "status":
+        return cmd_status(a)
+    try:
+        return cmd_run(a)
+    except Exception as e:
+        import notifier
+        notifier.notify_failure(default_target("mine.db", a.db), e)
+        raise
 
 
 if __name__ == "__main__":

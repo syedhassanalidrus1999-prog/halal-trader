@@ -1,0 +1,64 @@
+<%- include("_header", { title: "การแจ้งเตือน", active: "notify" }) %>
+<% const kindName = { shariah: "ชะรีอะฮ์", dca: "DCA", milestone: "หลักไมล์", gold: "ทอง", zakat: "ซะกาต", weekly: "สรุปสัปดาห์", picker: "ระบบเลือกหุ้น" };
+   const when = (iso) => new Date(iso).toLocaleString("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); %>
+
+<div class="pagehead"><h1><span class="mkt">จริง</span>การแจ้งเตือน (Telegram)</h1></div>
+<% if (flash) { %><div class="flash <%= flash.ok ? 'ok' : 'bad' %>" role="status"><%= flash.text %></div><% } %>
+
+<section class="panel">
+  <div class="panel-head"><h2>การเชื่อมต่อ</h2>
+    <span class="status <%= n.chat_id && hasToken ? 'COMPLIANT' : 'NEEDS_REVIEW' %>"><%= n.chat_id && hasToken ? "เชื่อมต่อแล้ว" : "ยังไม่เชื่อมต่อ" %></span></div>
+  <div class="panel-body">
+    <% if (n.chat_id && hasToken) { %>
+      <p style="margin:0 0 12px">ส่งแจ้งเตือนไปที่ <b><%= n.chat_name || "Telegram" %></b> ระบบจะตรวจทุกเช้าวันทำการตอน 05:30 น. หลังรันพอร์ต</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <form method="post" action="/notify/test"><button class="btn">ส่งข้อความทดสอบ</button></form>
+        <form method="post" action="/notify/disconnect" onsubmit="return confirm('ยกเลิกการเชื่อมต่อ Telegram?')"><button class="btn ghost">ยกเลิกการเชื่อมต่อ</button></form>
+      </div>
+    <% } else { %>
+      <ol class="steps">
+        <li class="<%= hasToken ? 'done' : '' %>">ใน Telegram คุยกับ <b>@BotFather</b> พิมพ์ <code>/newbot</code> ตั้งชื่อบอท แล้วคัดลอก <b>token</b> ที่ได้</li>
+        <li class="<%= hasToken ? 'done' : '' %>">ใน Railway ใส่ Variable <code>TELEGRAM_BOT_TOKEN</code> = token นั้น ทั้งใน service <b>dashboard</b> และ <b>my-portfolio</b><% if (hasToken) { %> ✓<% } %></li>
+        <li>เปิดบอทของคุณใน Telegram แล้วกด <b>Start</b> (หรือพิมพ์อะไรก็ได้ 1 ข้อความ)</li>
+        <li>กดปุ่มด้านล่าง ระบบจะหาแชทของคุณและส่งข้อความยืนยันให้</li>
+      </ol>
+      <form method="post" action="/notify/connect"><button class="btn" <%= hasToken ? "" : "disabled" %>>เชื่อมต่อ Telegram</button></form>
+      <% if (!hasToken) { %><p class="small muted" style="margin:8px 0 0">ปุ่มจะกดได้หลังใส่ TELEGRAM_BOT_TOKEN และ dashboard deploy ใหม่</p><% } %>
+    <% } %>
+  </div>
+</section>
+
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h2>เลือกเรื่องที่ต้องการรับ</h2></div>
+    <div class="panel-body">
+      <form method="post" action="/notify/settings" class="notify-form">
+        <% events.forEach(([k, name, desc]) => { %>
+        <label class="optrow"><input type="checkbox" name="on_<%= k %>" value="1" <%= n.enabled[k] ? "checked" : "" %>>
+          <span><b><%= name %></b><br><span class="small muted"><%= desc %></span></span></label>
+        <% }) %>
+        <div class="tform stack" style="margin-top:14px">
+          <label>ระดับราคาทองที่ให้เตือน (บาท/บาททอง คั่นด้วยจุลภาค)<input name="gold_levels" value="<%= n.gold_levels.join(', ') %>"></label>
+          <label>วันเริ่มนับรอบซะกาตทอง (วันที่ทองถึงนิศอบ ไม่ทราบให้เว้นว่าง)<input type="date" name="zakat_start" value="<%= n.zakat_start || '' %>"></label>
+          <button class="btn" type="submit">บันทึก</button>
+        </div>
+      </form>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>แจ้งเตือนล่าสุด</h2></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>เวลา</th><th>เรื่อง</th><th>รายละเอียด</th></tr></thead>
+        <tbody>
+          <% recent.forEach(r => { const p = r.key.split(":"); %><tr>
+            <td class="small"><%= when(r.sent_at) %></td><td><%= kindName[p[0]] || p[0] %></td><td class="small muted"><%= p.slice(1).join(" ") %></td>
+          </tr><% }) %>
+          <% if (!recent.length) { %><tr><td colspan="3" class="muted">ยังไม่มี</td></tr><% } %>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<p class="small muted" style="margin-top:14px">ระบบไม่แจ้งเตือนการขึ้นลงรายวัน เพราะมักทำให้ตัดสินใจตามอารมณ์ ใช้สรุปรายสัปดาห์แทน</p>
+</main></div></body></html>

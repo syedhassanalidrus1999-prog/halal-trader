@@ -144,6 +144,18 @@ class Store:
     def commit(self):
         self.db.commit()
 
+    def rollback(self):
+        self.db.rollback()
+
+    def has_table(self, table: str, schema: Optional[str] = None) -> bool:
+        """True if the table exists (schema defaults to this store's; SQLite has no schemas)."""
+        if self.pg:
+            return self.scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=? AND table_name=?",
+                               (schema or self.schema, table)) > 0
+        if schema and schema != self.schema:
+            return False
+        return self.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (table,)) > 0
+
     def close(self):
         self.db.close()
 

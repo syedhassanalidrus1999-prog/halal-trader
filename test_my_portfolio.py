@@ -104,7 +104,7 @@ def test_cli_run_saves_and_reruns_same_day(tmp_path, backend, monkeypatch):
         db = str(tmp_path / "mine.db")
     a = type("A", (), {"config": str(path), "db": db})()
     for _ in range(2):   # idempotent
-        assert mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener(bad={"AMT"})) == 0
+        assert mp.cmd_run(a, fetch=lambda syms: closes().reindex(columns=syms), screen_fn=screener(bad={"AMT"})) == 0
     st = mp.open_store(db)
     assert st.scalar("SELECT COUNT(*) FROM my_snapshots") == 1
     assert st.scalar("SELECT COUNT(*) FROM my_positions") == 4
@@ -134,7 +134,7 @@ def _args(tmp_path, backend):
 def test_seed_once_then_database_is_the_source(tmp_path, backend, monkeypatch):
     monkeypatch.delenv("MY_PORTFOLIO_JSON", raising=False)
     a = _args(tmp_path, backend)
-    run = lambda: mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener(bad={"AMT"}))
+    run = lambda: mp.cmd_run(a, fetch=lambda syms: closes().reindex(columns=syms), screen_fn=screener(bad={"AMT"}))
     run()
     st = mp.open_store(a.db)
     hold = {s: (q, e) for s, q, e in st.query("SELECT symbol, qty, estimated FROM my_holdings")}
@@ -158,7 +158,7 @@ def test_seed_once_then_database_is_the_source(tmp_path, backend, monkeypatch):
 def test_empty_portfolio_still_runs(tmp_path, monkeypatch):
     monkeypatch.delenv("MY_PORTFOLIO_JSON", raising=False)
     a = _args(tmp_path, "sqlite")
-    mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener())
+    mp.cmd_run(a, fetch=lambda syms: closes().reindex(columns=syms), screen_fn=screener())
     st = mp.open_store(a.db)
     st.execute("DELETE FROM my_holdings"); st.commit(); st.close()
-    assert mp.cmd_run(a, fetch=lambda syms: closes()[syms], screen_fn=screener()) == 0
+    assert mp.cmd_run(a, fetch=lambda syms: closes().reindex(columns=syms), screen_fn=screener()) == 0

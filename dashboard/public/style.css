@@ -190,6 +190,13 @@ tr.total td { border-top: 2px solid var(--line); }
 .risk.r-lock { background: #eef0f3; color: #4b5260; }
 .btn.ghost { background: #fff; color: var(--s-ours); border: 1px solid var(--s-ours); }
 .btn.ghost:hover { background: #eef7f3; }
+.steps { margin: 0 0 14px; padding-left: 20px; line-height: 1.9; }
+.steps li.done { color: var(--muted); }
+.steps code, .panel code { background: #f0f2f5; padding: 1px 6px; border-radius: 5px; font-size: 12.5px; }
+.optrow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line-2); cursor: pointer; }
+.optrow:first-child { border-top: 0; }
+.optrow input { width: 18px; height: 18px; margin-top: 3px; accent-color: var(--s-ours); flex: none; }
+.btn[disabled] { opacity: .45; cursor: not-allowed; }
 tr.editrow td { background: #fafbfc; white-space: normal; }
 @media (max-width: 760px) { .tform input, .tform input[name=symbol], .tform input[type=date] { width: 100%; } .tform label { flex: 1 1 40%; } }
 
