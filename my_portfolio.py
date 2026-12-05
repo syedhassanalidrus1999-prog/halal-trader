@@ -43,9 +43,15 @@ DDL = {
                      ("debt_ratio", "REAL"), ("cash_ratio", "REAL"), ("impermissible_ratio", "REAL"),
                      ("reasons", "TEXT")],
     "my_advice": [("date", "TEXT"), ("payload", "TEXT")],
-    "my_holdings": [("symbol", "TEXT"), ("qty", "REAL"), ("cost_usd", "REAL"), ("estimated", "INTEGER")],
+    "my_holdings": [("bucket", "TEXT NOT NULL DEFAULT 'me'"), ("symbol", "TEXT"), ("qty", "REAL"), ("cost_usd", "REAL"),
+                    ("estimated", "INTEGER")],
+    "my_buckets": [("id", "TEXT"), ("name", "TEXT"), ("goal_thb", "REAL"), ("dca_thb", "REAL"), ("dca_target", "TEXT"),
+                   ("satellite_pct", "REAL DEFAULT 0"), ("sort", "INTEGER DEFAULT 0"), ("created_at", "TEXT")],
+    "my_bucket_snapshots": [("date", "TEXT"), ("bucket", "TEXT"), ("total_usd", "REAL"), ("total_thb", "REAL"),
+                            ("cost_usd", "REAL"), ("goal_thb", "REAL")],
 }
-PKS = {"my_snapshots": ["date"], "my_positions": ["date", "symbol"], "my_advice": ["date"], "my_holdings": ["symbol"]}
+PKS = {"my_snapshots": ["date"], "my_positions": ["date", "symbol"], "my_advice": ["date"], "my_holdings": ["bucket", "symbol"],
+       "my_buckets": ["id"], "my_bucket_snapshots": ["date", "bucket"]}
 SETTING_KEYS = ("name", "goal_thb", "dca_thb", "dca_target", "funds", "max_weight_warn")
 
 
@@ -206,10 +212,43 @@ def open_store(target: str) -> Store:
         st.execute(f"CREATE TABLE IF NOT EXISTS {t} ({', '.join(parts)}, PRIMARY KEY ({', '.join(PKS[t])}))")
     idcol = "id SERIAL PRIMARY KEY" if st.pg else "id INTEGER PRIMARY KEY AUTOINCREMENT"
     real = "DOUBLE PRECISION" if st.pg else "REAL"
-    st.execute(f"CREATE TABLE IF NOT EXISTS my_trades ({idcol}, date TEXT, symbol TEXT, side TEXT, qty {real}, "
-               f"price_usd {real}, fee_usd {real}, realized_usd {real}, created_at TEXT)")
+    st.execute(f"CREATE TABLE IF NOT EXISTS my_trades ({idcol}, bucket TEXT NOT NULL DEFAULT 'me', date TEXT, symbol TEXT, "
+               f"side TEXT, qty {real}, price_usd {real}, fee_usd {real}, realized_usd {real}, created_at TEXT)")
+    migrate_buckets(st)
     st.commit()
     return st
+
+
+def migrate_buckets(st: Store) -> None:
+    """Older databases had one portfolio: give holdings/trades/dividends a bucket column ("me")."""
+    # ALTER TABLE locks the table even when there is nothing to change, so only run it when needed
+    if st.pg:
+        if "bucket" not in st._columns("my_holdings"):
+            st.execute("ALTER TABLE my_holdings ADD COLUMN bucket TEXT NOT NULL DEFAULT 'me'")
+        pk = [r[0] for r in st.query(
+            "SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+            "WHERE i.indrelid = 'my_holdings'::regclass AND i.indisprimary")]
+        if pk == ["symbol"]:
+            st.execute("ALTER TABLE my_holdings DROP CONSTRAINT IF EXISTS my_holdings_pkey")
+            st.execute("ALTER TABLE my_holdings ADD PRIMARY KEY (bucket, symbol)")
+        for t in ("my_trades", "my_dividends"):
+            if st.has_table(t) and "bucket" not in st._columns(t):
+                st.execute(f"ALTER TABLE {t} ADD COLUMN bucket TEXT NOT NULL DEFAULT 'me'")
+    else:
+        if "bucket" not in st._columns("my_holdings"):
+            st.execute("ALTER TABLE my_holdings RENAME TO my_holdings_old")
+            st.execute("CREATE TABLE my_holdings (bucket TEXT NOT NULL DEFAULT 'me', symbol TEXT, qty REAL, cost_usd REAL, "
+                       "estimated INTEGER, PRIMARY KEY (bucket, symbol))")
+            st.execute("INSERT INTO my_holdings (bucket, symbol, qty, cost_usd, estimated) "
+                       "SELECT 'me', symbol, qty, cost_usd, estimated FROM my_holdings_old")
+            st.execute("DROP TABLE my_holdings_old")
+        for t in ("my_trades", "my_dividends"):
+            if st.has_table(t) and "bucket" not in st._columns(t):
+                st.execute(f"ALTER TABLE {t} ADD COLUMN bucket TEXT NOT NULL DEFAULT 'me'")
+    if not st.scalar("SELECT COUNT(*) FROM my_buckets WHERE id='me'"):
+        _upsert(st, "my_buckets", {"id": "me", "name": "ของฉัน", "goal_thb": float(st.get("goal_thb") or 100000),
+                                   "dca_thb": float(st.get("dca_thb") or 0), "dca_target": (st.get("dca_target") or "SPUS").upper(),
+                                   "satellite_pct": float(st.get("satellite_pct") or 0), "sort": 0, "created_at": ""})
 
 
 def seed_from_config(st: Store, cfg: dict, closes: pd.DataFrame) -> None:
@@ -218,22 +257,37 @@ def seed_from_config(st: Store, cfg: dict, closes: pd.DataFrame) -> None:
         est = h.get("qty") in (None, "", 0)
         qty = (float(h["value_usd"]) / _price_on(closes[h["symbol"]], date.fromisoformat(cfg["value_date"]))) if est \
             else float(h["qty"])
-        _upsert(st, "my_holdings", {"symbol": h["symbol"], "qty": qty, "cost_usd": float(h.get("cost_usd") or 0),
-                                    "estimated": int(est)})
+        _upsert(st, "my_holdings", {"bucket": "me", "symbol": h["symbol"], "qty": qty,
+                                    "cost_usd": float(h.get("cost_usd") or 0), "estimated": int(est)})
     for k in SETTING_KEYS:
         if k in cfg:
             st.set(k, [f for f in cfg[k] if f != cfg["dca_target"].upper()] if k == "funds" else cfg[k])
+    _upsert(st, "my_buckets", {"id": "me", "name": "ของฉัน", "goal_thb": float(cfg["goal_thb"]), "dca_thb": float(cfg["dca_thb"]),
+                               "dca_target": cfg["dca_target"].upper(), "satellite_pct": 0.0, "sort": 0, "created_at": ""})
     st.set("seeded", True)
     st.commit()
 
 
-def config_from_db(st: Store) -> dict:
-    cfg = {k: st.get(k) for k in SETTING_KEYS}
-    cfg["dca_target"] = (cfg["dca_target"] or "SPUS").upper()
-    cfg["funds"] = [f.upper() for f in (cfg["funds"] or ["SPUS", "HLAL", "MNZL"])] + [cfg["dca_target"]]
-    cfg["max_weight_warn"] = cfg["max_weight_warn"] or 0.35
-    cfg["holdings"] = [{"symbol": s, "qty": q, "cost_usd": c, "estimated": bool(e)} for s, q, c, e in st.query(
-        "SELECT symbol, qty, cost_usd, estimated FROM my_holdings WHERE qty > 1e-9 ORDER BY symbol")]
+def load_buckets(st: Store) -> list[dict]:
+    rows = st.query("SELECT id, name, goal_thb, dca_thb, dca_target, satellite_pct FROM my_buckets ORDER BY sort, created_at")
+    return [{"id": i, "name": n, "goal_thb": float(g or 0), "dca_thb": float(d or 0), "dca_target": (t or "SPUS").upper(),
+             "satellite_pct": float(sp or 0)} for i, n, g, d, t, sp in rows]
+
+
+def config_from_db(st: Store, bucket: Optional[dict] = None) -> dict:
+    """Settings + holdings for one bucket, or for the whole account (bucket=None: holdings summed, settings of "me")."""
+    buckets = load_buckets(st)
+    b = bucket or next((x for x in buckets if x["id"] == "me"), buckets[0])
+    cfg = {"name": st.get("name"), "goal_thb": b["goal_thb"], "dca_thb": b["dca_thb"], "dca_target": b["dca_target"],
+           "satellite_pct": b["satellite_pct"], "max_weight_warn": st.get("max_weight_warn") or 0.35, "bucket": b}
+    cfg["funds"] = [f.upper() for f in (st.get("funds") or ["SPUS", "HLAL", "MNZL"])] + [cfg["dca_target"]]
+    if bucket:
+        rows = st.query("SELECT symbol, qty, cost_usd, estimated FROM my_holdings WHERE qty > 1e-9 AND bucket=? ORDER BY symbol",
+                        (bucket["id"],))
+    else:
+        rows = st.query("SELECT symbol, SUM(qty), SUM(cost_usd), MAX(estimated) FROM my_holdings WHERE qty > 1e-9 "
+                        "GROUP BY symbol ORDER BY symbol")
+    cfg["holdings"] = [{"symbol": s, "qty": q, "cost_usd": c, "estimated": bool(e)} for s, q, c, e in rows]
     return cfg
 
 
@@ -302,16 +356,39 @@ def cmd_run(a, fetch=None, screen_fn=None) -> int:
         seed_from_config(st, seed_cfg, closes)
         print("เริ่มพอร์ตจาก", a.config, "(ครั้งแรกครั้งเดียว ต่อจากนี้แก้ในหน้า dashboard)")
     cfg = config_from_db(st)
-    cfg["satellite_pct"] = st.get("satellite_pct") or 0
+    buckets = load_buckets(st)
     syms = sorted({h["symbol"] for h in cfg["holdings"]})
     closes = fetch(syms + [FX_SYMBOL, "GC=F"])
-    pending = (st.scalar("SELECT COALESCE(SUM(net_usd), 0) FROM my_dividends WHERE reinvested=0") or 0) \
-        if st.has_table("my_dividends") else 0
-    snap = build_snapshot(cfg, closes, screen_fn, cash_usd=float(pending))
+    cache: dict = {}
+
+    def screen_once(symbols):
+        todo = [s for s in symbols if s not in cache]
+        if todo:
+            cache.update({r.symbol: r for r in screen_fn(todo)})
+        return [cache[s] for s in symbols if s in cache]
+
+    has_div = st.has_table("my_dividends")
+    pending = lambda where, args=(): float(st.scalar(f"SELECT COALESCE(SUM(net_usd), 0) FROM my_dividends WHERE reinvested=0{where}",
+                                                     args) or 0) if has_div else 0.0
+    snap = build_snapshot(cfg, closes, screen_once, cash_usd=pending(""))
     save(st, snap, cfg)
     print_snapshot(snap)
+
+    per_bucket = []
+    for b in buckets:
+        bcfg = config_from_db(st, b)
+        bsnap = build_snapshot(bcfg, closes, screen_once, cash_usd=pending(" AND bucket=?", (b["id"],)))
+        _upsert(st, "my_bucket_snapshots", {"date": bsnap.asof.isoformat(), "bucket": b["id"], "total_usd": bsnap.total_usd,
+                                            "total_thb": bsnap.total_thb, "cost_usd": bsnap.cost_usd, "goal_thb": bsnap.goal_thb})
+        per_bucket.append((b, bsnap, bcfg))
+    st.commit()
+    if len(buckets) > 1:
+        print("\nพอร์ตย่อย:")
+        for b, bs, _ in per_bucket:
+            print(f"  {b['name']}: {bs.total_thb:,.0f} บาท / เป้า {bs.goal_thb:,.0f} ({bs.total_thb / bs.goal_thb:.0%})")
     import notifier
-    sent = notifier.notify_after_run(st, snap, cfg, closes, now=getattr(a, "now", None), sender=getattr(a, "sender", None))
+    sent = notifier.notify_after_run(st, snap, cfg, closes, now=getattr(a, "now", None), sender=getattr(a, "sender", None),
+                                     buckets=per_bucket)
     if sent:
         print("\nส่งแจ้งเตือน Telegram:", ", ".join(sent))
     st.close()

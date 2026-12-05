@@ -170,8 +170,12 @@ def _picker_state(st) -> Optional[dict]:
             "ready": len(rows) >= 126 and sys_r - etf_r > 0.02}
 
 
-def collect(st, snap, cfg, closes, now: datetime) -> list[tuple[str, str]]:
-    """Decide what to send now. Returns [(dedupe_key, message)] (not yet filtered by 'already sent')."""
+def collect(st, snap, cfg, closes, now: datetime, buckets=None) -> list[tuple[str, str]]:
+    """Decide what to send now. Returns [(dedupe_key, message)] (not yet filtered by 'already sent').
+    snap/cfg = whole account; buckets = [(bucket, bucket_snapshot, bucket_cfg)] for DCA, milestones and the weekly lines."""
+    if not buckets:
+        buckets = [({"id": "me", "name": ""}, snap, cfg)]
+    multi = len(buckets) > 1
     ns = settings(st)
     on = ns["enabled"]
     today = now.astimezone(BKK).date()
@@ -194,38 +198,45 @@ def collect(st, snap, cfg, closes, now: datetime) -> list[tuple[str, str]]:
             else:
                 _unmark(st, f"shariah:{p.symbol}:")      # passes again -> alert again if it fails later
 
-    # Monthly DCA (salary at month end)
-    if on["dca"] and snap.dca_thb > 0:
-        sat = cfg.get("satellite_pct") or 0
-        positions = [{"symbol": p.symbol, "value": p.value, "status": p.status} for p in snap.positions if not p.is_fund]
-        picks = satellite_picks(positions, cfg["max_weight_warn"]) if sat else []
-        syms = [cfg["dca_target"]] + picks
-        ph = ",".join("?" * len(syms))
-        bought = st.scalar(f"SELECT COALESCE(SUM(qty * price_usd + fee_usd), 0) FROM my_trades WHERE side='BUY' "
-                           f"AND symbol IN ({ph}) AND substr(date, 1, 7)=?", (*syms, month)) or 0
-        kind = dca_reminder_kind(today, bought >= snap.dca_thb / snap.fx * 0.9)
-        if kind:
-            lines = "\n".join(f"• {s} {fmt_baht(t)} บาท (~{t / snap.fx:,.2f} USD)" for s, t in dca_split(snap.dca_thb, cfg["dca_target"], sat, picks))
-            head = "💰 <b>สิ้นเดือนแล้ว ถึงเวลา DCA</b>" if kind == "eom" else "⏰ <b>เดือนนี้ยังไม่ได้ DCA</b>"
-            if snap.cash_usd >= 1:
-                lines += f"\n• + เงินปันผลรอลงทุน {snap.cash_usd:,.2f} USD ใช้ซื้อ {cfg['dca_target']} รวมไปด้วย"
-            out.append((f"dca:{kind}:{month}", f"{head}\n{lines}\nซื้อใน Dime แล้วกด \"บันทึกว่าทำแล้ว\"" + link("/me")))
+    for b, bsnap, bcfg in buckets:
+        sfx = "" if b["id"] == "me" else f":{b['id']}"           # "me" keeps the keys used before sub-portfolios existed
+        who = f" · {b['name']}" if multi else ""
+        page = f"/me?b={b['id']}"
 
-    # Goal milestones (baseline set silently the first time, so old milestones are not re-announced)
-    if on["milestone"] and goal:
-        base_key = f"milestone_base:{int(goal)}"
-        first = not _sent(st, base_key)
-        for m in MILESTONES:
-            key = f"milestone:{int(goal)}:{int(m * 100)}"
-            if total_thb >= goal * m:
-                if first:
-                    _mark(st, key, now, silent=True)
-                else:
-                    msg = ("🎉 <b>ถึงเป้าแล้ว!</b>" if m >= 1 else f"🏁 <b>ถึง {int(m * 100)}% ของเป้าแล้ว</b>") + \
-                          f"\nพอร์ต {fmt_baht(total_thb)} / {fmt_baht(goal)} บาท"
-                    out.append((key, msg + link("/me")))
-        if first:
-            _mark(st, base_key, now, silent=True)
+        # Monthly DCA (salary at month end)
+        if on["dca"] and bsnap.dca_thb > 0:
+            sat = bcfg.get("satellite_pct") or 0
+            positions = [{"symbol": p.symbol, "value": p.value, "status": p.status} for p in bsnap.positions if not p.is_fund]
+            picks = satellite_picks(positions, bcfg["max_weight_warn"]) if sat else []
+            syms = [bcfg["dca_target"]] + picks
+            ph = ",".join("?" * len(syms))
+            bought = st.scalar(f"SELECT COALESCE(SUM(qty * price_usd + fee_usd), 0) FROM my_trades WHERE side='BUY' "
+                               f"AND bucket=? AND symbol IN ({ph}) AND substr(date, 1, 7)=?", (b["id"], *syms, month)) or 0
+            kind = dca_reminder_kind(today, bought >= bsnap.dca_thb / bsnap.fx * 0.9)
+            if kind:
+                lines = "\n".join(f"• {s} {fmt_baht(t)} บาท (~{t / bsnap.fx:,.2f} USD)"
+                                  for s, t in dca_split(bsnap.dca_thb, bcfg["dca_target"], sat, picks))
+                head = ("💰 <b>สิ้นเดือนแล้ว ถึงเวลา DCA" if kind == "eom" else "⏰ <b>เดือนนี้ยังไม่ได้ DCA") + f"{who}</b>"
+                if bsnap.cash_usd >= 1:
+                    lines += f"\n• + เงินปันผลรอลงทุน {bsnap.cash_usd:,.2f} USD ใช้ซื้อ {bcfg['dca_target']} รวมไปด้วย"
+                out.append((f"dca:{kind}:{month}{sfx}", f"{head}\n{lines}\nซื้อใน Dime แล้วกด \"บันทึกว่าทำแล้ว\"" + link(page)))
+
+        # Goal milestones (baseline set silently the first time, so old milestones are not re-announced)
+        bgoal, btotal = bsnap.goal_thb, bsnap.total_thb
+        if on["milestone"] and bgoal:
+            base_key = f"milestone_base:{int(bgoal)}{sfx}"
+            first = not _sent(st, base_key)
+            for m in MILESTONES:
+                key = f"milestone:{int(bgoal)}:{int(m * 100)}{sfx}"
+                if btotal >= bgoal * m:
+                    if first:
+                        _mark(st, key, now, silent=True)
+                    else:
+                        msg = ((f"🎉 <b>ถึงเป้าแล้ว!{who}</b>" if m >= 1 else f"🏁 <b>ถึง {int(m * 100)}% ของเป้าแล้ว{who}</b>") +
+                               f"\nพอร์ต {fmt_baht(btotal)} / {fmt_baht(bgoal)} บาท")
+                        out.append((key, msg + link(page)))
+            if first:
+                _mark(st, base_key, now, silent=True)
 
     # Gold levels + break-even
     gold = _gold_state(st, closes)
@@ -258,14 +269,18 @@ def collect(st, snap, cfg, closes, now: datetime) -> list[tuple[str, str]]:
     # Weekly summary (Saturday morning)
     if on["weekly"] and today.weekday() == 5:
         iso = today.isocalendar()
-        etas = [k for k in ("avg",) if snap.eta.get(k) is not None]
-        eta = f" · ถึงเป้าราว {snap.eta['avg']} เดือน (8%/ปี)" if etas else ""
-        lines = [f"📊 <b>สรุปสัปดาห์</b>",
-                 f"หุ้น {fmt_baht(total_thb)} บาท ({total_thb / goal:.0%} ของเป้า {fmt_baht(goal)}){eta}"]
+        lines = ["📊 <b>สรุปสัปดาห์</b>"]
+        for b, bsnap, _ in buckets:
+            eta = f" · ถึงเป้าราว {bsnap.eta['avg']} เดือน (8%/ปี)" if bsnap.eta.get("avg") is not None else ""
+            label = f"{b['name']}: " if multi else "หุ้น "
+            pct = f"{bsnap.total_thb / bsnap.goal_thb:.0%}" if bsnap.goal_thb else "–"
+            lines.append(f"{label}{fmt_baht(bsnap.total_thb)} บาท ({pct} ของเป้า {fmt_baht(bsnap.goal_thb)}){eta}")
         if gold:
             lines.append(f"ทอง {fmt_baht(gold['value'])} บาท ({gold['value'] - gold['cost']:+,.0f}) · "
                          f"ราคา {fmt_baht(gold['price'])} / เท่าทุน {fmt_baht(gold['breakeven'])}")
-        todo = [a["text"] for a in snap.advice if a["kind"] in ("sell", "buy", "review")]
+        todo = [a["text"] for a in snap.advice if a["kind"] in ("sell", "review")]
+        for b, bsnap, _ in buckets:
+            todo += [(f"{b['name']}: " if multi else "") + a["text"] for a in bsnap.advice if a["kind"] == "buy" and "DCA" in a["text"]]
         if st.has_table("my_dividends"):
             due = st.scalar("SELECT COALESCE(SUM((net_usd + COALESCE(tax_usd, 0)) * purify_rate), 0) FROM my_dividends "
                             "WHERE purified=0 AND purify_rate IS NOT NULL") or 0
@@ -283,7 +298,7 @@ def collect(st, snap, cfg, closes, now: datetime) -> list[tuple[str, str]]:
     return out
 
 
-def notify_after_run(st, snap, cfg, closes, now: Optional[datetime] = None, sender=None) -> list[str]:
+def notify_after_run(st, snap, cfg, closes, now: Optional[datetime] = None, sender=None, buckets=None) -> list[str]:
     """Send everything new. Returns the keys sent. Never raises (alerts must not break the morning run)."""
     now = now or datetime.now(timezone.utc)
     try:
@@ -291,7 +306,7 @@ def notify_after_run(st, snap, cfg, closes, now: Optional[datetime] = None, send
         ns = settings(st)
         send = sender or telegram_sender(chat_id=os.environ.get("TELEGRAM_CHAT_ID") or ns["chat_id"])
         sent = []
-        for key, msg in collect(st, snap, cfg, closes, now):
+        for key, msg in collect(st, snap, cfg, closes, now, buckets):
             if _sent(st, key):
                 continue
             if send is None:

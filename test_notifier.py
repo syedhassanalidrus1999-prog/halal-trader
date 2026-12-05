@@ -125,3 +125,56 @@ def test_pending_dividends_count_as_cash_and_show_in_reminder(tmp_path, monkeypa
     st.close()
     sent, _ = _run(tmp_path, "sqlite", "2027-01-02")          # Saturday -> weekly lists purification
     assert any("ชำระล้าง" in m for m in sent if "สรุปสัปดาห์" in m)
+
+
+def _add_kid(db, dca=1500, goal=300000):
+    st = mp.open_store(db)
+    st.execute("INSERT INTO my_buckets (id, name, goal_thb, dca_thb, dca_target, satellite_pct, sort, created_at) "
+               "VALUES ('kid', 'ลูก', ?, ?, 'SPUS', 0, 1, 'x')", (goal, dca))
+    st.execute("INSERT INTO my_holdings (bucket, symbol, qty, cost_usd, estimated) VALUES ('kid', 'HLAL', 1, 50, 0)")
+    st.commit(); st.close()
+
+
+@pytest.mark.parametrize("backend", ["sqlite"] + (["postgres"] if PG_URL else []))
+def test_child_bucket_has_own_snapshot_and_dca_reminder(tmp_path, backend, monkeypatch):
+    monkeypatch.delenv("MY_PORTFOLIO_JSON", raising=False)
+    if backend == "postgres":
+        st = mp.open_store(PG_URL); st.reset(); st.execute("DROP TABLE IF EXISTS my_notifications"); st.commit(); st.close()
+    _, db = _run(tmp_path, backend, "2026-12-01")
+    _add_kid(db)
+    sent, _ = _run(tmp_path, backend, "2026-12-29")
+    dca = [m for m in sent if "DCA" in m]
+    assert len(dca) == 2 and any("ลูก" in m and "1,500" in m for m in dca)
+    st = mp.open_store(db)
+    rows = dict(st.query("SELECT bucket, total_usd FROM my_bucket_snapshots WHERE date=(SELECT MAX(date) FROM my_bucket_snapshots)"))
+    assert abs(rows["kid"] - 55.0) < 1e-6                       # 1 HLAL x 55
+    acct = st.scalar("SELECT total_usd FROM my_snapshots ORDER BY date DESC LIMIT 1")
+    assert abs(acct - rows["me"] - rows["kid"]) < 1e-6           # account = sum of sub-portfolios
+    # the child buys this month -> only the parent is reminded next time
+    st.execute("INSERT INTO my_trades (bucket, date, symbol, side, qty, price_usd, fee_usd) VALUES ('kid', '2026-12-29', 'SPUS', 'BUY', 1, 50, 0)")
+    st.commit(); st.close()
+    sent, _ = _run(tmp_path, backend, "2027-01-11")
+    late = [m for m in sent if "ยังไม่ได้ DCA" in m]
+    assert len(late) == 2                                         # new month: both reminded on the 11th
+    assert any("ลูก" in m for m in late)
+
+
+def test_old_single_portfolio_database_is_upgraded(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "old.db")
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE my_holdings (symbol TEXT, qty REAL, cost_usd REAL, estimated INTEGER, PRIMARY KEY (symbol))")
+    con.execute("INSERT INTO my_holdings VALUES ('MSFT', 2, 900, 0)")
+    con.execute("CREATE TABLE my_trades (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, symbol TEXT, side TEXT, qty REAL, "
+                "price_usd REAL, fee_usd REAL, realized_usd REAL, created_at TEXT)")
+    con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("INSERT INTO meta VALUES ('dca_thb', '6000')")
+    con.commit(); con.close()
+    st = mp.open_store(db)
+    assert st.query("SELECT bucket, symbol, qty FROM my_holdings") == [("me", "MSFT", 2)]
+    assert "bucket" in st._columns("my_trades")
+    assert mp.load_buckets(st)[0]["dca_thb"] == 6000
+    st.close()
+    st = mp.open_store(db)                                       # second open: nothing to migrate
+    assert st.scalar("SELECT COUNT(*) FROM my_buckets") == 1
+    st.close()

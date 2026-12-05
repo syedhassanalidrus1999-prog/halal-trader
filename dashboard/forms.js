@@ -20,12 +20,15 @@ function num(v, { min = 0, allowZero = false } = {}) {
 /** An error whose message is shown to the user as a red banner. */
 const fail = (m) => Object.assign(new Error(m), { userMessage: m });
 
-/** Register POST routes that redirect back to `page` with ?ok= / ?err= messages. */
+/** Register POST routes that redirect back to `page` with ?ok= / ?err= messages.
+ *  `page` is a path, or a function (req) -> path that may already carry a query string. */
 function poster(app, page) {
-  const back = (res, msg, ok = true) => res.redirect(303, `${page}?${ok ? "ok" : "err"}=${encodeURIComponent(msg)}`);
   function post(path, handler) {
     app.post(path, urlencoded, async (req, res, next) => {
       if (!sameOrigin(req)) return res.status(403).send("Forbidden");
+      const target = typeof page === "function" ? page(req) : page;
+      const sep = target.includes("?") ? "&" : "?";
+      const back = (r, msg, ok = true) => r.redirect(303, `${target}${sep}${ok ? "ok" : "err"}=${encodeURIComponent(msg)}`);
       try { await handler(req, res, back); } catch (e) { if (e.userMessage) back(res, e.userMessage, false); else next(e); }
     });
   }

@@ -205,6 +205,18 @@ tr.total td { border-top: 2px solid var(--line); }
 .tform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); align-self: center; }
 .tform label.chk input { width: 16px; height: 16px; accent-color: var(--s-ours); }
 @media (max-width: 760px) { .divstats { grid-template-columns: 1fr 1fr; } .divstats > div + div { border-left: 0; padding-left: 0; } }
+.btabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin: -4px 0 16px; }
+.btabs > a { display: flex; flex-direction: column; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--text); text-decoration: none; min-width: 120px; }
+.btabs > a span { font-size: 12px; color: var(--muted); }
+.btabs > a:hover { border-color: #c9ced6; }
+.btabs > a.on { border-color: var(--s-ours); box-shadow: inset 0 0 0 1px var(--s-ours); }
+.btabs > a:focus-visible, .addb summary:focus-visible { outline: 2px solid var(--s-ours); outline-offset: 2px; }
+.addb { position: relative; align-self: center; }
+.addb summary { list-style: none; cursor: pointer; color: var(--s-ours); font-size: 13.5px; font-weight: 500; padding: 8px 10px; }
+.addb summary::-webkit-details-marker { display: none; }
+.addb[open] > form { position: absolute; z-index: 5; top: 100%; left: 0; width: 260px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px; box-shadow: 0 8px 24px rgba(16, 24, 40, .12); }
+a.bcard { color: inherit; text-decoration: none; }
+a.bcard:hover { border-color: #c9ced6; }
 tr.editrow td { background: #fafbfc; white-space: normal; }
 @media (max-width: 760px) { .tform input, .tform input[name=symbol], .tform input[type=date] { width: 100%; } .tform label { flex: 1 1 40%; } }
 

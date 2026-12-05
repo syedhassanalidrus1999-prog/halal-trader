@@ -1,7 +1,9 @@
 <%- include("_header", { title: d.name, active: "me" }) %>
 <% const st = { COMPLIANT: "ผ่าน", NOT_COMPLIANT: "ไม่ผ่าน", NEEDS_REVIEW: "ตรวจเพิ่ม", FUND: "กองทุนฮะลาล", PENDING: "รอคัดกรอง" };
    const tag = { sell: "ขาย", buy: "ซื้อ", review: "ตรวจเอง", warn: "ระวัง", info: "หมายเหตุ", done: "เสร็จแล้ว" };
-   const q4 = (x) => Number(x).toLocaleString("en-US", { maximumFractionDigits: 6 }); %>
+   const q4 = (x) => Number(x).toLocaleString("en-US", { maximumFractionDigits: 6 });
+   const B = d.bucket.id, A = d.isAll;
+   const hb = `<input type="hidden" name="bucket" value="${B}">`; %>
 
 <div class="pagehead">
   <h1><span class="mkt">จริง</span><%= d.name %></h1>
@@ -10,23 +12,53 @@
     : d.asof ? `ราคาปิดวันที่ ${fmt.thDate(d.asof)}` : "ยังไม่มีราคา" %></div>
 </div>
 
+<nav class="btabs" aria-label="พอร์ตย่อย">
+  <% d.buckets.forEach(b => { %><a href="/me?b=<%= b.id %>" class="<%= b.id === B ? 'on' : '' %>" <%- b.id === B ? 'aria-current="page"' : '' %>>
+    <b><%= b.name %></b><span><%= fmt.money(b.valueThb, 0) %> บาท</span></a><% }) %>
+  <% if (d.buckets.length > 1) { %><a href="/me?b=all" class="<%= A ? 'on' : '' %>" <%- A ? 'aria-current="page"' : '' %>><b>ทั้งบัญชี</b><span><%= fmt.money(d.buckets.reduce((s, b) => s + (b.valueThb || 0), 0), 0) %> บาท</span></a><% } %>
+  <details class="addb"><summary>+ เพิ่มพอร์ตย่อย</summary>
+    <form method="post" action="/me/bucket/new" class="tform stack">
+      <label>ชื่อ<input name="name" required maxlength="30" placeholder="เช่น ลูก"></label>
+      <label>เป้าหมาย (บาท)<input name="goal_thb" inputmode="numeric" required placeholder="เช่น 500000"></label>
+      <label>DCA ต่อเดือน (บาท)<input name="dca_thb" inputmode="numeric" value="0"></label>
+      <button class="btn" type="submit">สร้าง</button>
+      <span class="small muted">ใช้บัญชี Dime เดิม แค่แยกการบันทึก</span>
+    </form>
+  </details>
+</nav>
+
 <% if (flash) { %><div class="flash <%= flash.ok ? 'ok' : 'bad' %>" role="status"><%= flash.text %></div><% } %>
 
 <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:14px">
   <div>
-    <div class="muted small">มูลค่าพอร์ตตอนนี้</div>
+    <div class="muted small">มูลค่า<%= A ? "ทั้งบัญชี" : d.bucket.name %>ตอนนี้</div>
     <div style="font-size:32px;font-weight:600;letter-spacing:-.01em;line-height:1.2"><%= fmt.money(d.totalThb, 0) %> <span class="muted" style="font-size:14px;font-weight:500">บาท</span></div>
     <div class="small"><%= fmt.money(d.total) %> USD <span class="muted">· 1 USD = <%= fmt.money(d.fx) %> บาท</span></div>
-    <div class="<%= fmt.cls(d.dayAbs) %>" style="font-weight:500">วันนี้ <%= fmt.signed(d.dayAbs) %> USD (<%= fmt.pct(d.dayPct) %>)</div>
+    <% if (d.holdings.length) { %><div class="<%= fmt.cls(d.dayAbs) %>" style="font-weight:500">วันนี้ <%= fmt.signed(d.dayAbs) %> USD (<%= fmt.pct(d.dayPct) %>)</div><% } %>
   </div>
   <div class="small" style="text-align:right">ต้นทุน <b><%= fmt.money(d.cost) %></b> USD<br>
     กำไร/ขาดทุน<%= d.div.totalNet ? " (รวมปันผล)" : "" %> <b class="<%= fmt.cls(d.profit) %>"><%= fmt.signed(d.profit) %> USD (<%= fmt.pct(d.profitPct) %>)</b>
     <% if (d.div.pending >= 0.01) { %><br>รวมเงินปันผลรอลงทุน <b><%= fmt.money(d.div.pending) %></b> USD<% } %></div>
 </div>
 
+<% if (A) { %>
+<section class="panel">
+  <div class="panel-head"><h2>พอร์ตย่อย</h2><span class="small muted">ยอดรวมทุกพอร์ตควรตรงกับในแอป Dime</span></div>
+  <div class="panel-body"><div class="plans">
+    <% d.buckets.forEach(b => { %><a class="plan bcard" href="/me?b=<%= b.id %>">
+      <div class="plan-top"><b><%= b.name %></b><span class="small muted"><%= d.totalThb ? fmt.ratio((b.valueThb || 0) / d.totalThb) : "–" %> ของบัญชี</span></div>
+      <div class="plan-eta"><%= fmt.money(b.valueThb, 0) %> <span class="small muted">/ <%= fmt.money(b.goal_thb, 0) %> บาท</span></div>
+      <div class="goalbar"><span style="width:<%= (b.progress * 100).toFixed(1) %>%"></span></div>
+      <div class="small" style="margin-top:8px">DCA <%= fmt.money(b.dca_thb, 0) %> บาท/เดือน → <%= b.dca_target %>
+        <%= b.dcaDone === true ? " · เดือนนี้ซื้อแล้ว ✓" : b.dcaDone === false ? " · เดือนนี้ยังไม่ได้ซื้อ" : "" %></div>
+      <div class="small muted">ถึงเป้าราว <%= d.thMonthFrom(b.eta) %> (ถ้าตลาดขึ้นเฉลี่ย 8%/ปี)</div>
+    </a><% }) %>
+  </div></div>
+</section>
+<% } else { %>
 <section class="panel goal" aria-label="ความคืบหน้าสู่เป้าหมาย">
   <div class="goal-top">
-    <div>เป้าหมาย <b><%= fmt.money(d.goal, 0) %></b> บาท</div>
+    <div>เป้าหมาย<%= B === "me" ? "" : d.bucket.name %> <b><%= fmt.money(d.goal, 0) %></b> บาท</div>
     <div class="small muted">ไปแล้ว <b style="color:var(--text)"><%= (d.progress * 100).toFixed(1) %>%</b> · ขาดอีก <b style="color:var(--text)"><%= fmt.money(d.remaining, 0) %></b> บาท</div>
   </div>
   <div class="goalbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<%= Math.round(d.progress * 100) %>"><span style="width:<%= (d.progress * 100).toFixed(1) %>%"></span></div>
@@ -36,6 +68,7 @@
     <div><div class="lbl">ถ้าตลาดขึ้นเฉลี่ย 8%/ปี</div><div class="val"><%= d.etaText.avg %><% if (d.eta.avg) { %> <span class="small muted">(<%= d.eta.avg %> เดือน)</span><% } %></div></div>
   </div>
 </section>
+<% } %>
 
 <div class="grid-2">
   <section class="panel">
@@ -44,7 +77,7 @@
         <span style="--c:var(--s-ours)">มูลค่าจริง</span>
         <span style="--c:#9aa1ad">ถ้าตลาดนิ่ง</span>
         <span style="--c:var(--s-index)">ถ้าขึ้นเฉลี่ย 8%/ปี</span>
-        <span style="--c:var(--s-bench)">เป้าหมาย</span>
+        <span style="--c:var(--s-bench)">เป้าหมาย<%= A ? "รวม" : "" %></span>
       </div>
     </div>
     <div class="panel-body"><div class="chart-box"><canvas id="proj" role="img" aria-label="กราฟมูลค่าพอร์ตและเส้นทางคาดการณ์สู่เป้าหมาย"></canvas></div></div>
@@ -54,15 +87,17 @@
     <div class="panel-body">
       <ul class="advice">
         <% d.advice.forEach(a => { %><li><span class="tag <%= a.kind %>"><%= tag[a.kind] || a.kind %></span>
-          <span><%= a.text %><% if (a.prefill) { %><br><button type="button" class="linkbtn" data-prefill='<%= JSON.stringify(a.prefill) %>'>บันทึกว่าทำแล้ว</button><% } %></span></li><% }) %>
+          <span><%= a.text %><% if (a.prefill) { %><br><button type="button" class="linkbtn" data-prefill='<%= JSON.stringify(a.prefill) %>'>บันทึกว่าทำแล้ว</button><% } %>
+          <% if (a.href) { %><br><a class="linkbtn" href="<%= a.href %>">ไปที่พอร์ตนี้</a><% } %></span></li><% }) %>
+        <% if (!d.advice.length) { %><li><span class="tag done">เสร็จแล้ว</span><span>ไม่มีอะไรต้องทำเดือนนี้</span></li><% } %>
       </ul>
     </div>
   </section>
 </div>
 
-<% if (d.plans.length) { const sb = d.scoreboard; %>
+<% if (!A && d.plans.length) { const sb = d.scoreboard; %>
 <section class="panel" id="plans">
-  <div class="panel-head"><h2>ตัวเลือกแผน</h2><span class="small muted">ถึงเป้า <%= fmt.money(d.goal, 0) %> บาท · คิดที่ผลตอบแทนเฉลี่ย 8%/ปี (ช่วง 6–10%)</span></div>
+  <div class="panel-head"><h2>ตัวเลือกแผน<%= B === "me" ? "" : " (" + d.bucket.name + ")" %></h2><span class="small muted">ถึงเป้า <%= fmt.money(d.goal, 0) %> บาท · คิดที่ผลตอบแทนเฉลี่ย 8%/ปี (ช่วง 6–10%)</span></div>
   <div class="panel-body">
     <div class="plans">
       <% d.plans.forEach(p => { %>
@@ -76,8 +111,8 @@
         </ul>
         <p class="small" style="margin:0 0 10px"><%= p.note %></p>
         <% if (p.current) { %><span class="small" style="font-weight:600;color:var(--s-ours)">✓ ใช้แผนนี้อยู่</span>
-        <% } else { %><form method="post" action="/me/plan" onsubmit="return confirm('เปลี่ยนเป็นแผน <%= p.name %> (DCA เดือนละ <%= p.dca.toLocaleString('en-US') %> บาท)?')">
-          <input type="hidden" name="dca_thb" value="<%= p.dca %>"><input type="hidden" name="satellite_pct" value="<%= p.satellite %>">
+        <% } else { %><form method="post" action="/me/plan" onsubmit="return confirm('เปลี่ยน<%= d.bucket.name %>เป็นแผน <%= p.name %> (DCA เดือนละ <%= p.dca.toLocaleString('en-US') %> บาท)?')">
+          <%- hb %><input type="hidden" name="dca_thb" value="<%= p.dca %>"><input type="hidden" name="satellite_pct" value="<%= p.satellite %>">
           <button type="submit" class="btn ghost">ใช้แผนนี้</button></form><% } %>
       </div><% }) %>
       <div class="plan locked">
@@ -100,10 +135,12 @@
 </section>
 <% } %>
 
+<% if (!A) { %>
 <section class="panel" id="trade">
-  <div class="panel-head"><h2>บันทึกการซื้อขาย</h2><span class="small muted">ซื้อขายในแอปโบรกเกอร์ก่อน แล้วกรอกตัวเลขจริงจากหน้ารายการคำสั่ง</span></div>
+  <div class="panel-head"><h2>บันทึกการซื้อขาย · <%= d.bucket.name %></h2><span class="small muted">ซื้อขายในแอปโบรกเกอร์ก่อน แล้วกรอกตัวเลขจริงจากหน้ารายการคำสั่ง</span></div>
   <div class="panel-body">
-    <form method="post" action="/me/trade" class="tform" id="tradeForm">
+    <form method="post" action="/me/trade" class="tform" id="tradeForm" data-bucket-name="<%= d.bucket.name %>">
+      <%- hb %>
       <fieldset class="seg" aria-label="ประเภท">
         <label><input type="radio" name="side" value="BUY" checked><span>ซื้อ</span></label>
         <label><input type="radio" name="side" value="SELL"><span>ขาย</span></label>
@@ -117,13 +154,14 @@
       <button type="submit" class="btn">บันทึก</button>
       <datalist id="symList"><% d.symbols.forEach(s => { %><option value="<%= s %>"><% }) %></datalist>
     </form>
-    <p class="small muted" id="tradeHint" style="margin:8px 0 0">ระบบจะคิดต้นทุนเฉลี่ยให้เอง ถ้าขายหมด หุ้นตัวนั้นจะหายจากพอร์ต · ระบบไม่ส่งคำสั่งไปที่โบรกเกอร์</p>
+    <p class="small muted" style="margin:8px 0 0">ระบบจะคิดต้นทุนเฉลี่ยให้เอง ถ้าขายหมด หุ้นตัวนั้นจะหายจากพอร์ต · ถ้าซื้อให้หลายพอร์ตพร้อมกัน ให้บันทึกแยกรายการในแต่ละพอร์ต · ระบบไม่ส่งคำสั่งไปที่โบรกเกอร์</p>
   </div>
 </section>
+<% } %>
 
 <section class="panel">
-  <div class="panel-head"><h2>หุ้นที่ถือ (<%= d.holdings.length %>)</h2>
-    <% if (d.estimated) { %><span class="small muted">* จำนวนหุ้นประมาณจากมูลค่า กด "แก้" เพื่อใส่จำนวนจริง</span><% } %></div>
+  <div class="panel-head"><h2>หุ้นที่ถือ<%= A ? "รวมทั้งบัญชี" : "" %> (<%= d.holdings.length %>)</h2>
+    <% if (d.estimated) { %><span class="small muted">* จำนวนหุ้นประมาณจากมูลค่า<%= A ? "" : ' กด "แก้" เพื่อใส่จำนวนจริง' %></span><% } %></div>
   <div class="tbl-wrap">
     <table class="holdings">
       <thead><tr><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">มูลค่า (USD)</th><th class="num">สัดส่วน</th>
@@ -141,36 +179,38 @@
           <td class="num <%= fmt.cls(h.dayPct) %>"><%= fmt.pct(h.dayPct) %></td>
           <td><span class="status <%= h.status %>" title="<%= h.reasons || '' %>"><%= st[h.status] || h.status %></span></td>
           <td class="num"><%= h.isFund ? "–" : fmt.ratio(h.debt_ratio) %></td>
-          <td class="num"><button type="button" class="linkbtn" aria-expanded="false" aria-controls="edit<%= i %>" data-edit="edit<%= i %>">แก้</button></td>
+          <td class="num"><% if (!A) { %><button type="button" class="linkbtn" aria-expanded="false" aria-controls="edit<%= i %>" data-edit="edit<%= i %>">แก้</button><% } %></td>
         </tr>
-        <tr class="editrow" id="edit<%= i %>" hidden><td colspan="11">
+        <% if (!A) { %><tr class="editrow" id="edit<%= i %>" hidden><td colspan="11">
           <form method="post" action="/me/holding" class="tform compact">
-            <input type="hidden" name="symbol" value="<%= h.symbol %>">
-            <span class="small">แก้ยอด <b><%= h.symbol %></b> ให้ตรงกับแอป</span>
+            <%- hb %><input type="hidden" name="symbol" value="<%= h.symbol %>">
+            <span class="small">แก้ยอด <b><%= h.symbol %></b> ใน<%= d.bucket.name %></span>
             <label>จำนวนหุ้นทั้งหมด<input name="qty" inputmode="decimal" value="<%= h.qty %>" required></label>
             <label>ต้นทุนรวม (USD)<input name="cost_usd" inputmode="decimal" value="<%= Number(h.cost_usd).toFixed(2) %>" required></label>
             <button type="submit" class="btn">บันทึก</button>
             <span class="small muted">ใส่จำนวน 0 เพื่อลบออกจากพอร์ต · ใช้แก้ตัวเลข ไม่ถูกนับเป็นการซื้อขาย</span>
           </form>
-        </td></tr>
+        </td></tr><% } %>
         <% }) %>
-        <% if (!d.holdings.length) { %><tr><td colspan="11" class="muted">ยังไม่มีหุ้นในพอร์ต บันทึกการซื้อด้านบนได้เลย</td></tr><% } %>
+        <% if (!d.holdings.length) { %><tr><td colspan="11" class="muted"><%= A ? "ยังไม่มีหุ้น" : "ยังไม่มีหุ้นในพอร์ตนี้ บันทึกการซื้อด้านบนได้เลย" %></td></tr><% } %>
       </tbody>
     </table>
   </div>
 </section>
 
 <section class="panel" id="dividends">
-  <div class="panel-head"><h2>ปันผล</h2><span class="small muted">บันทึกยอดที่เข้าบัญชีจริงหลังหักภาษี ดูได้ในประวัติรายการของแอป</span></div>
+  <div class="panel-head"><h2>ปันผล<%= A ? "รวมทั้งบัญชี" : "" %></h2><span class="small muted">บันทึกยอดที่เข้าบัญชีจริงหลังหักภาษี ดูได้ในประวัติรายการของแอป</span></div>
   <div class="panel-body">
     <div class="divstats">
       <div><div class="lbl">ปันผลสะสม (สุทธิ)</div><div class="val"><%= fmt.money(d.div.totalNet) %> <small>USD</small></div></div>
       <div><div class="lbl">ปีนี้</div><div class="val"><%= fmt.money(d.div.yearNet) %> <small>USD</small></div></div>
       <div><div class="lbl">รอลงทุน</div><div class="val"><%= fmt.money(d.div.pending) %> <small>USD</small></div></div>
       <div><div class="lbl">ชำระล้างที่ควรบริจาค</div><div class="val"><%= d.fx ? fmt.money(d.div.purifyDue * d.fx, 0) : "–" %> <small>บาท</small></div>
-        <% if (d.div.purifyDue > 0) { %><form method="post" action="/me/purified" onsubmit="return confirm('บันทึกว่าบริจาคชำระล้างแล้ว?')"><button class="linkbtn">บันทึกว่าบริจาคแล้ว</button></form><% } %></div>
+        <% if (!A && d.div.purifyDue > 0) { %><form method="post" action="/me/purified" onsubmit="return confirm('บันทึกว่าบริจาคชำระล้างแล้ว?')"><%- hb %><button class="linkbtn">บันทึกว่าบริจาคแล้ว</button></form><% } %></div>
     </div>
+    <% if (!A) { %>
     <form method="post" action="/me/dividend" class="tform" style="margin-top:14px">
+      <%- hb %>
       <span class="small" style="align-self:center"><b>บันทึกปันผล</b></span>
       <label>หุ้น/ETF<input name="symbol" list="symList" required value="<%= d.dcaTarget %>"></label>
       <label>ยอดที่ได้รับ (USD)<input name="net_usd" inputmode="decimal" required placeholder="0.00"></label>
@@ -178,31 +218,36 @@
       <label>วันที่<input name="date" type="date" value="<%= d.today %>" required></label>
       <button type="submit" class="btn">บันทึก</button>
     </form>
+    <p class="small muted" style="margin:6px 0 0">ถ้าหุ้นตัวเดียวกันอยู่หลายพอร์ต Dime จะจ่ายปันผลรวมมาก้อนเดียว ให้แบ่งตามจำนวนหุ้นของแต่ละพอร์ตแล้วบันทึกแยก</p>
+    <% } %>
   </div>
   <div class="tbl-wrap" style="border-top:1px solid var(--line-2)">
     <table>
-      <thead><tr><th>วันที่</th><th>หุ้น</th><th class="num">ได้รับ (USD)</th><th class="num">ภาษี</th><th class="num">ชำระล้าง</th><th>สถานะ</th><th></th></tr></thead>
+      <thead><tr><th>วันที่</th><% if (A) { %><th>พอร์ต</th><% } %><th>หุ้น</th><th class="num">ได้รับ (USD)</th><th class="num">ภาษี</th><th class="num">ชำระล้าง</th><th>สถานะ</th><th></th></tr></thead>
       <tbody>
         <% d.divRows.forEach(r => { const g = (r.net_usd || 0) + (r.tax_usd || 0); %><tr>
-          <td><%= fmt.thDate(r.date) %></td><td><b><%= r.symbol %></b></td>
+          <td><%= fmt.thDate(r.date) %></td><% if (A) { %><td><%= d.bucketName[r.bucket] || r.bucket %></td><% } %><td><b><%= r.symbol %></b></td>
           <td class="num"><%= fmt.money(r.net_usd, 4) %></td><td class="num"><%= fmt.money(r.tax_usd, 4) %></td>
           <td class="num"><%= r.purify_rate == null ? "ยังไม่ทราบ" : `${(r.purify_rate * 100).toFixed(2)}% (${fmt.money(g * r.purify_rate, 4)})` %></td>
           <td class="small"><%= r.reinvested ? "ลงทุนแล้ว" : "รอลงทุน" %><%= r.purified ? " · บริจาคแล้ว" : "" %></td>
-          <td class="num"><form method="post" action="/me/dividend/<%= r.id %>/delete" onsubmit="return confirm('ลบรายการนี้?')"><button class="linkbtn">ลบ</button></form></td>
+          <td class="num"><% if (!A) { %><form method="post" action="/me/dividend/<%= r.id %>/delete" onsubmit="return confirm('ลบรายการนี้?')"><%- hb %><button class="linkbtn">ลบ</button></form><% } %></td>
         </tr><% }) %>
-        <% if (!d.divRows.length) { %><tr><td colspan="7" class="muted">ยังไม่มีรายการ SPUS จ่ายปันผลทุกเดือน ราวปลายเดือน</td></tr><% } %>
+        <% if (!d.divRows.length) { %><tr><td colspan="8" class="muted">ยังไม่มีรายการ SPUS จ่ายปันผลทุกเดือน ราวปลายเดือน</td></tr><% } %>
       </tbody>
     </table>
   </div>
+  <% if (!A) { %>
   <div class="panel-body" style="border-top:1px solid var(--line-2)">
     <form method="post" action="/me/purify-rate" class="tform compact">
+      <%- hb %>
       <span class="small">สัดส่วนชำระล้างของกองทุน (ดูจากเว็บไซต์ผู้ออกกองทุน เช่น SP Funds)<% const pr = d.settings.purify_rates; if (Object.keys(pr).length) { %> · ตอนนี้: <%= Object.entries(pr).map(([k, v]) => `${k} ${(v * 100).toFixed(2)}%`).join(", ") %><% } %></span>
       <label>กองทุน<input name="symbol" value="<%= d.dcaTarget %>" style="width:100px"></label>
       <label>สัดส่วน (%)<input name="pct" inputmode="decimal" required placeholder="เช่น 1.5" style="width:100px"></label>
       <button type="submit" class="btn ghost">ตั้งค่า</button>
     </form>
-    <p class="small muted" style="margin:6px 0 0">หุ้นรายตัวใช้สัดส่วนรายได้ต้องห้ามจากผลคัดกรองให้อัตโนมัติ · คิดจากปันผลก่อนหักภาษี · ควรยืนยันวิธีคิดกับผู้รู้ที่คุณเชื่อถือ</p>
+    <p class="small muted" style="margin:6px 0 0">ใช้ร่วมกันทุกพอร์ต · หุ้นรายตัวใช้สัดส่วนรายได้ต้องห้ามจากผลคัดกรองให้อัตโนมัติ · คิดจากปันผลก่อนหักภาษี · ควรยืนยันวิธีคิดกับผู้รู้ที่คุณเชื่อถือ</p>
   </div>
+  <% } %>
 </section>
 
 <div class="grid-2">
@@ -210,10 +255,10 @@
     <div class="panel-head"><h2>ประวัติการซื้อขาย</h2><span class="small muted">30 รายการล่าสุด</span></div>
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>วันที่</th><th>รายการ</th><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">ยอดเงิน (USD)</th><th class="num">กำไรที่ขาย</th></tr></thead>
+        <thead><tr><th>วันที่</th><% if (A) { %><th>พอร์ต</th><% } %><th>รายการ</th><th>หุ้น</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">ยอดเงิน (USD)</th><th class="num">กำไรที่ขาย</th></tr></thead>
         <tbody>
           <% d.trades.forEach(t => { %><tr>
-            <td><%= fmt.thDate(t.date) %></td>
+            <td><%= fmt.thDate(t.date) %></td><% if (A) { %><td><%= d.bucketName[t.bucket] || t.bucket %></td><% } %>
             <td><span class="status <%= t.side === 'BUY' ? 'COMPLIANT' : 'NOT_COMPLIANT' %>"><%= t.side === "BUY" ? "ซื้อ" : "ขาย" %></span></td>
             <td><b><%= t.symbol %></b></td>
             <td class="num"><%= q4(t.qty) %></td>
@@ -221,23 +266,31 @@
             <td class="num"><%= fmt.money(t.qty * t.price_usd + (t.side === "BUY" ? 1 : -1) * t.fee_usd) %></td>
             <td class="num <%= fmt.cls(t.realized_usd) %>"><%= t.realized_usd == null ? "–" : fmt.signed(t.realized_usd) %></td>
           </tr><% }) %>
-          <% if (!d.trades.length) { %><tr><td colspan="7" class="muted">ยังไม่มีรายการ</td></tr><% } %>
+          <% if (!d.trades.length) { %><tr><td colspan="8" class="muted">ยังไม่มีรายการ</td></tr><% } %>
         </tbody>
       </table>
     </div>
   </section>
+  <% if (!A) { %>
   <section class="panel">
-    <div class="panel-head"><h2>ตั้งค่าเป้าหมาย</h2></div>
+    <div class="panel-head"><h2>ตั้งค่า<%= d.bucket.name %></h2></div>
     <div class="panel-body">
       <form method="post" action="/me/settings" class="tform stack">
+        <%- hb %>
+        <label>ชื่อพอร์ต<input name="name" value="<%= d.bucket.name %>" maxlength="30" required></label>
         <label>เป้าหมายมูลค่าพอร์ต (บาท)<input name="goal_thb" inputmode="numeric" value="<%= d.settings.goal_thb %>" required></label>
         <label>DCA ต่อเดือน (บาท)<input name="dca_thb" inputmode="numeric" value="<%= d.settings.dca_thb %>" required></label>
         <label>ETF ที่ DCA เข้า
           <select name="dca_target"><% d.settings.funds.forEach(f => { %><option <%= f === d.settings.dca_target ? "selected" : "" %>><%= f %></option><% }) %></select></label>
         <button type="submit" class="btn">บันทึกการตั้งค่า</button>
       </form>
+      <% if (B !== "me") { %>
+      <form method="post" action="/me/bucket/delete" onsubmit="return confirm('ลบ<%= d.bucket.name %>? (ลบได้เฉพาะพอร์ตที่ยังไม่มีรายการ)')" style="margin-top:12px">
+        <%- hb %><button class="linkbtn" style="color:var(--down)">ลบพอร์ตย่อยนี้</button></form>
+      <% } %>
     </div>
   </section>
+  <% } %>
 </div>
 
 <p class="small muted" style="margin-top:14px">เส้นคาดการณ์เป็นสมมติฐาน ไม่ใช่การพยากรณ์ ตลาดอาจขึ้นหรือลงต่างจากนี้มาก และค่าเงินบาทมีผลต่อมูลค่าในหน่วยบาท · ผลคัดกรองชะรีอะฮ์อัปเดตทุกเช้าวันทำการ · ไม่ใช่คำแนะนำการลงทุน</p>
@@ -264,26 +317,28 @@
   });
 
   const f = document.getElementById("tradeForm");
-  document.querySelectorAll("[data-prefill]").forEach((b) => b.addEventListener("click", () => {
-    const p = JSON.parse(b.dataset.prefill);
-    f.querySelector(`input[name=side][value=${p.side}]`).checked = true;
-    f.symbol.value = p.symbol || "";
-    f.qty.value = p.qty != null ? p.qty : "";
-    f.price.value = "";
-    if (f.use_div) f.use_div.checked = !!p.useDiv || p.side === "BUY";
-    document.getElementById("trade").scrollIntoView({ behavior: "smooth", block: "start" });
-    (p.qty != null ? f.price : f.qty).focus({ preventScroll: true });
-  }));
+  if (f) {
+    document.querySelectorAll("[data-prefill]").forEach((b) => b.addEventListener("click", () => {
+      const p = JSON.parse(b.dataset.prefill);
+      f.querySelector(`input[name=side][value=${p.side}]`).checked = true;
+      f.symbol.value = p.symbol || "";
+      f.qty.value = p.qty != null ? p.qty : "";
+      f.price.value = "";
+      if (f.use_div) f.use_div.checked = !!p.useDiv || p.side === "BUY";
+      document.getElementById("trade").scrollIntoView({ behavior: "smooth", block: "start" });
+      (p.qty != null ? f.price : f.qty).focus({ preventScroll: true });
+    }));
+    f.addEventListener("submit", (e) => {
+      const side = f.side.value === "SELL" ? "ขาย" : "ซื้อ";
+      if (!confirm(`ยืนยัน${side} ${f.symbol.value.toUpperCase()} ${f.qty.value} หุ้น ราคา ${f.price.value} USD ให้${f.dataset.bucketName}?`)) e.preventDefault();
+    });
+  }
   document.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
     const row = document.getElementById(b.dataset.edit);
     row.hidden = !row.hidden;
     b.setAttribute("aria-expanded", String(!row.hidden));
     if (!row.hidden) row.querySelector("input[name=qty]").focus();
   }));
-  f.addEventListener("submit", (e) => {
-    const side = f.side.value === "SELL" ? "ขาย" : "ซื้อ";
-    if (!confirm(`ยืนยัน${side} ${f.symbol.value.toUpperCase()} ${f.qty.value} หุ้น ราคา ${f.price.value} USD?`)) e.preventDefault();
-  });
 })();
 </script>
 </main></div></body></html>

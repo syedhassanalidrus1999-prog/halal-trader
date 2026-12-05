@@ -143,7 +143,7 @@ def test_seed_once_then_database_is_the_source(tmp_path, backend, monkeypatch):
     # the dashboard sells AMT and fixes MSFT; the JSON file is no longer read
     st.execute("DELETE FROM my_holdings WHERE symbol='AMT'")
     st.execute("UPDATE my_holdings SET qty=2, estimated=0 WHERE symbol='MSFT'")
-    st.set("dca_thb", 3000)
+    st.execute("UPDATE my_buckets SET dca_thb=3000 WHERE id='me'")
     st.commit(); st.close()
     run()
     st = mp.open_store(a.db)
